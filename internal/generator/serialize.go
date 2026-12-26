@@ -91,6 +91,7 @@ func (g *generator) fieldSerialization(f *ast.Field) []gdast.Statement {
 			gdast.Comment{Text: fmt.Sprintf("Field %s (repeated)", f.Name)},
 			gdast.ForStatement{
 				Variable: "item",
+				TypeHint: g.renderedFieldType(f),
 				Iterable: gdast.V(fieldVar),
 				Body:     forBody,
 			},
@@ -260,6 +261,7 @@ func (g *generator) mapSerialization(mf *ast.MapField) []gdast.Statement {
 		gdast.Comment{Text: fmt.Sprintf("Map field %s", mf.Name)},
 		gdast.ForStatement{
 			Variable: "key",
+			TypeHint: gdscriptScalarType(mf.KeyType),
 			Iterable: gdast.V(fieldVar),
 			Body:     forBody,
 		},

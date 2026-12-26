@@ -449,7 +449,7 @@ func TestForWithTypeHint(t *testing.T) {
 		Body:     []Statement{ContinueStatement{}},
 		TypeHint: "int",
 	}
-	want := "for var i: int in arr:\n\tcontinue"
+	want := "for i: int in arr:\n\tcontinue"
 	if got := s.ToGDScript(0); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -766,7 +766,7 @@ func TestForHelper(t *testing.T) {
 
 func TestForHelperWithType(t *testing.T) {
 	n := For("i", V("arr"), []Statement{BreakStatement{}}, "int")
-	want := "for var i: int in arr:\n\tbreak"
+	want := "for i: int in arr:\n\tbreak"
 	if got := n.ToGDScript(0); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}

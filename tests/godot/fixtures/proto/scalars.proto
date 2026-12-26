@@ -24,3 +24,10 @@ message AllScalars {
   // Packed repeated numeric — proto3 default for primitives.
   repeated int32 packed_ints = 16;
 }
+
+// MultiBytes exercises multiple bytes fields in a single message so
+// from_text's per-site typed local allocation compiles and round-trips cleanly.
+message MultiBytes {
+  bytes first_bytes = 1;
+  bytes second_bytes = 2;
+}

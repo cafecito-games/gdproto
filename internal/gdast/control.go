@@ -70,8 +70,8 @@ func (w WhileStatement) ToGDScript(level int) string {
 func (WhileStatement) statement() {}
 
 // ForStatement renders a `for ... in ...` loop. When TypeHint is non-empty
-// the loop variable is declared with `var name: Type`; otherwise the bare
-// variable name is used. An empty Body emits a single indented `pass`.
+// the loop variable is annotated as `name: Type`; otherwise the bare variable
+// name is used. An empty Body emits a single indented `pass`.
 type ForStatement struct {
 	Variable string
 	Iterable Expression
@@ -84,7 +84,7 @@ func (f ForStatement) ToGDScript(level int) string {
 	pad := indent(level)
 	var varDeclaration string
 	if f.TypeHint != "" {
-		varDeclaration = "var " + f.Variable + ": " + f.TypeHint
+		varDeclaration = f.Variable + ": " + f.TypeHint
 	} else {
 		varDeclaration = f.Variable
 	}

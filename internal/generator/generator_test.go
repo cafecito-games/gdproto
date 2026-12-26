@@ -387,11 +387,11 @@ func TestGenerateToBytesStringRepeatedMessageOneofMap(t *testing.T) {
 		"if _position != null:",
 		"var msg_data: PackedByteArray = _position.to_bytes()",
 		"# Field inventory (repeated)",
-		"for item in _inventory:",
+		"for item: String in _inventory:",
 		"# Field email",
 		`if _email != "":`,
 		"# Map field stats",
-		"for key in _stats:",
+		"for key: String in _stats:",
 		"var value: int = _stats[key]",
 		"# Build map entry",
 		"var entry: PackedByteArray = PackedByteArray()",
@@ -582,11 +582,15 @@ func TestGenerateExampleStrictGDScriptShape(t *testing.T) {
 
 	untypedVar := regexp.MustCompile(`(?m)^\s*var\s+[A-Za-z_][A-Za-z0-9_]*\s*=`)
 	bareDictionaryVar := regexp.MustCompile(`(?m)^\s*var\s+[A-Za-z_][A-Za-z0-9_]*:\s*Dictionary(\s|$)`)
+	untypedForVar := regexp.MustCompile(`(?m)^\s*for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\b`)
+	unsafeVariantCast := regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*_result\[[^\]]+\]\s+as\b`)
 	for _, f := range files {
 		out := mustSource(t, f)
 		assert.NotContains(t, out, ":=", "%s contains inferred declaration operator :=\n%s", f.Filename, firstMatchingLine(out, ":="))
 		assert.Empty(t, untypedVar.FindString(out), "%s contains untyped local declaration", f.Filename)
 		assert.Empty(t, bareDictionaryVar.FindString(out), "%s contains bare Dictionary local declaration", f.Filename)
+		assert.Empty(t, untypedForVar.FindString(out), "%s contains untyped for-loop iterator declaration", f.Filename)
+		assert.Empty(t, unsafeVariantCast.FindString(out), "%s contains unsafe Variant dictionary cast", f.Filename)
 		for _, forbidden := range []string{
 			"result.size",
 			"result.value",
@@ -615,10 +619,70 @@ func TestProtoCoreUtilsStrictShape(t *testing.T) {
 	assert.NotContains(t, out, ":=", "proto_core_utils contains inferred declaration operator :=\n%s", firstMatchingLine(out, ":="))
 	untypedVar := regexp.MustCompile(`(?m)^\s*var\s+[A-Za-z_][A-Za-z0-9_]*\s*=`)
 	assert.Empty(t, untypedVar.FindString(out), "proto_core_utils contains untyped local declaration")
+	untypedForVar := regexp.MustCompile(`(?m)^\s*for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\b`)
+	assert.Empty(t, untypedForVar.FindString(out), "proto_core_utils contains untyped for-loop iterator declaration")
 	bareDictionaryReturn := regexp.MustCompile(`(?m)->\s*Dictionary:`)
 	assert.Empty(t, bareDictionaryReturn.FindString(out), "proto_core_utils contains bare Dictionary return type")
 	discardedPackedByteArrayMutation := regexp.MustCompile(`(?m)^\s*result\.(append|resize)\(`)
 	assert.Empty(t, discardedPackedByteArrayMutation.FindString(out), "proto_core_utils discards PackedByteArray mutation return value")
+}
+
+func TestGenerateFromTextBytesUsesTypedLocalWithoutUnsafeCast(t *testing.T) {
+	t.Run("single bytes field uses typed local", func(t *testing.T) {
+		const source = `syntax = "proto3";
+message Packet {
+  bytes payload = 1;
+}
+`
+		files := generateFromSource(t, source, "packet.proto")
+		packet := findFile(files, "PacketPacket")
+		require.NotNil(t, packet, "missing PacketPacket; got %v", classNames(files))
+		got := mustSource(t, *packet)
+
+		assert.Contains(t, got, "var text_value: String = str_result[\"value\"]\n\t\t\t\t_payload = text_value.to_utf8_buffer()")
+		assert.NotContains(t, got, "as String")
+	})
+
+	t.Run("multiple bytes emission sites allocate unique local names", func(t *testing.T) {
+		const source = `syntax = "proto3";
+message MultiPacket {
+  bytes first_payload = 1;
+  optional bytes second_payload = 2;
+  oneof body {
+    bytes third_payload = 3;
+    string label = 4;
+  }
+}
+`
+		files := generateFromSource(t, source, "packet.proto")
+		packet := findFile(files, "PacketMultiPacket")
+		require.NotNil(t, packet, "missing PacketMultiPacket; got %v", classNames(files))
+		got := mustSource(t, *packet)
+
+		assert.Contains(t, got, "var text_value: String = str_result[\"value\"]\n\t\t\t\t_first_payload = text_value.to_utf8_buffer()")
+		assert.Contains(t, got, "var text_value_2: String = str_result[\"value\"]\n\t\t\t\t_second_payload = text_value_2.to_utf8_buffer()")
+		assert.Contains(t, got, "var text_value_3: String = str_result[\"value\"]\n\t\t\t\t_third_payload = text_value_3.to_utf8_buffer()")
+		assert.NotContains(t, got, "as String")
+	})
+
+	t.Run("local allocation avoids collisions with class declaration namespace", func(t *testing.T) {
+		const source = `syntax = "proto3";
+message CollidingPacket {
+  enum text_value {
+    TEXT_VALUE_UNSPECIFIED = 0;
+  }
+  bytes payload = 1;
+}
+`
+		files := generateFromSource(t, source, "packet.proto")
+		packet := findFile(files, "PacketCollidingPacket")
+		require.NotNil(t, packet, "missing PacketCollidingPacket; got %v", classNames(files))
+		got := mustSource(t, *packet)
+
+		assert.Contains(t, got, "var text_value_2: String = str_result[\"value\"]\n\t\t\t\t_payload = text_value_2.to_utf8_buffer()")
+		assert.NotContains(t, got, "var text_value: String")
+		assert.NotContains(t, got, "as String")
+	})
 }
 
 func firstMatchingLine(src, needle string) string {

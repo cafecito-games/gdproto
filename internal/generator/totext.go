@@ -99,7 +99,7 @@ func (g *generator) toTextFieldBlock(f *ast.Field) string {
 func (g *generator) toTextRepeatedField(f *ast.Field, fieldVar string) string {
 	var b strings.Builder
 	b.WriteString("# Repeated field " + f.Name + "\n")
-	b.WriteString("for item in " + fieldVar + ":\n")
+	b.WriteString("for item: " + g.renderedFieldType(f) + " in " + fieldVar + ":\n")
 	switch {
 	case f.FieldType == "string":
 		b.WriteString("\tresult += indent + \"" + f.Name + ": \\\"\" + ProtoCoreUtils.escape_string_text_format(item) + \"\\\"\\n\"\n")
@@ -158,7 +158,7 @@ func (g *generator) toTextMapBlock(mf *ast.MapField) string {
 	fieldVar := "_" + mf.Name
 	var b strings.Builder
 	b.WriteString("# Map field " + mf.Name + "\n")
-	b.WriteString("for key in " + fieldVar + ":\n")
+	b.WriteString("for key: " + gdscriptScalarType(mf.KeyType) + " in " + fieldVar + ":\n")
 	b.WriteString("\tvar value: " + g.renderedMapValueType(mf) + " = " + fieldVar + "[key]\n")
 	b.WriteString("\tresult += indent + \"" + mf.Name + " {\\n\"\n")
 	b.WriteString("\tvar inner_indent: String = \"\\t\".repeat(indent_level + 1)\n")
