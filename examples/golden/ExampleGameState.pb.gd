@@ -48,7 +48,7 @@ func to_bytes() -> PackedByteArray:
 	"""Serialize message to bytes."""
 	var result: PackedByteArray = PackedByteArray()
 	# Field players (repeated)
-	for item in _players:
+	for item: ExamplePlayer in _players:
 		result.append_array(ProtoCoreUtils.encode_varint(10))
 		var msg_data: PackedByteArray = item.to_bytes()
 		result.append_array(ProtoCoreUtils.encode_varint(msg_data.size()))
@@ -157,7 +157,7 @@ func to_text(indent_level: int = 0) -> String:
 	var indent: String = "\t".repeat(indent_level)
 
 	# Repeated field players
-	for item in _players:
+	for item: ExamplePlayer in _players:
 		result += indent + "players {\n"
 		result += item.to_text(indent_level + 1)
 		result += indent + "}\n"

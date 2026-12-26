@@ -75,3 +75,40 @@ func test_extreme_values_round_trip_text():
 	expect_equal(decoded.get_v_bool(), true)
 	expect_equal(decoded.get_packed_ints(), [1, 2, 3] as Array[int])
 	expect_equal(decoded.get_v_bytes(), "ascii".to_utf8_buffer())
+
+
+func test_bytes_text_format_preserves_empty_and_non_utf8_behavior():
+	# Default empty bytes elide from text output and parse back as empty.
+	var empty_msg := ScalarsAllScalars.new()
+	expect_equal(empty_msg.to_text(), "")
+	var parsed_default := ScalarsAllScalars.new()
+	expect_equal(parsed_default.from_text(empty_msg.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(parsed_default.get_v_bytes(), PackedByteArray())
+
+	# Explicit empty string literal for bytes parses to an empty PackedByteArray.
+	var parsed_explicit_empty := ScalarsAllScalars.new()
+	parsed_explicit_empty.set_v_bytes("prefilled".to_utf8_buffer())
+	expect_equal(parsed_explicit_empty.from_text('v_bytes: ""\n'), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(parsed_explicit_empty.get_v_bytes(), PackedByteArray())
+
+	# Non-UTF-8 byte sequences preserve the existing escape_bytes_text_format ->
+	# parse_string_literal -> String.to_utf8_buffer() text behavior identically.
+	var non_utf8 := PackedByteArray([128, 200, 255])
+	var raw_msg := ScalarsAllScalars.new()
+	raw_msg.set_v_bytes(non_utf8)
+	var raw_text := raw_msg.to_text()
+	expect_equal(raw_text, "v_bytes: \"\\x80\\xc8\\xff\"\n")
+	var parsed_non_utf8 := ScalarsAllScalars.new()
+	expect_equal(parsed_non_utf8.from_text(raw_text), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	var legacy_parsed: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal('"\\x80\\xc8\\xff"', 0)
+	expect_equal(parsed_non_utf8.get_v_bytes(), (legacy_parsed["value"] as String).to_utf8_buffer())
+	expect_equal(parsed_non_utf8.get_v_bytes(), PackedByteArray([194, 128, 195, 136, 195, 191]))
+
+	# Multiple bytes fields in one message round-trip independently through text.
+	var multi := ScalarsMultiBytes.new()
+	multi.set_first_bytes("alpha".to_utf8_buffer())
+	multi.set_second_bytes("beta".to_utf8_buffer())
+	var decoded_multi := ScalarsMultiBytes.new()
+	expect_equal(decoded_multi.from_text(multi.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_multi.get_first_bytes(), "alpha".to_utf8_buffer())
+	expect_equal(decoded_multi.get_second_bytes(), "beta".to_utf8_buffer())

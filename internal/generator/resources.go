@@ -177,23 +177,33 @@ var reservedMessageMembers = []string{
 	"_setup_local_to_scene",
 }
 
-// allocateOneofHelperNames assigns each oneof group a deterministic private
-// transition helper name that does not collide with any declaration in the
-// generated class (fields, backing vars, presence vars, tracking vars, enums,
-// public accessors, enum text helpers, serialization methods, or native
-// Resource methods).
-func (g *generator) allocateOneofHelperNames(
+// reservedBaseProperties lists inherited Object and Resource property names so
+// generated locals do not trigger GDScript's base-class variable-shadowing
+// warning under strict warning configurations.
+var reservedBaseProperties = []string{
+	"resource_local_to_scene",
+	"resource_name",
+	"resource_path",
+	"resource_scene_unique_id",
+	"script",
+}
+
+// messageDeclarationNamespace collects every class-level identifier declared or
+// inherited on a generated message class, including fields, presence flags,
+// oneof enums/trackers/helpers, nested enums, public accessors, enum text
+// helpers, and reserved Object/Resource members.
+func (g *generator) messageDeclarationNamespace(
 	message *ast.Message,
 	resource bool,
 	accessors accessorNames,
-) map[*ast.Oneof]string {
-	if len(message.Oneofs) == 0 {
-		return nil
-	}
-
+	oneofHelpers map[*ast.Oneof]string,
+) map[string]bool {
 	used := map[string]bool{}
 	for _, member := range reservedMessageMembers {
 		used[member] = true
+	}
+	for _, property := range reservedBaseProperties {
+		used[property] = true
 	}
 	if resource {
 		for nativeMethod := range resourceNativeMethods {
@@ -215,6 +225,9 @@ func (g *generator) allocateOneofHelperNames(
 	for _, oneof := range message.Oneofs {
 		used[oneofEnumName(oneof.Name)] = true
 		used[oneofTrackingVar(oneof.Name)] = true
+		if helperName, ok := oneofHelpers[oneof]; ok && helperName != "" {
+			used[helperName] = true
+		}
 		for _, field := range oneof.Fields {
 			used["_"+field.Name] = true
 		}
@@ -222,10 +235,30 @@ func (g *generator) allocateOneofHelperNames(
 	for _, preferred := range g.preferredAccessorNames(message) {
 		used[accessors.get(preferred)] = true
 	}
-	for _, field := range g.collectEnumFields(message) {
-		used["_get_enum_name_"+field.Name] = true
-		used["_parse_enum_value_"+field.Name] = true
+	if g.options.EmitTextFormat {
+		for _, field := range g.collectEnumFields(message) {
+			used["_get_enum_name_"+field.Name] = true
+			used["_parse_enum_value_"+field.Name] = true
+		}
 	}
+	return used
+}
+
+// allocateOneofHelperNames assigns each oneof group a deterministic private
+// transition helper name that does not collide with any declaration in the
+// generated class (fields, backing vars, presence vars, tracking vars, enums,
+// public accessors, enum text helpers, serialization methods, or native
+// Resource methods).
+func (g *generator) allocateOneofHelperNames(
+	message *ast.Message,
+	resource bool,
+	accessors accessorNames,
+) map[*ast.Oneof]string {
+	if len(message.Oneofs) == 0 {
+		return nil
+	}
+
+	used := g.messageDeclarationNamespace(message, resource, accessors, nil)
 
 	preferredHelpers := make(map[string]bool, len(message.Oneofs))
 	for _, oneof := range message.Oneofs {

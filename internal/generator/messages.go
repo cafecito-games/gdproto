@@ -115,9 +115,10 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		g.generateFromBytes(m),
 	}
 	if g.options.EmitTextFormat {
+		bytesLocals := g.allocateFromTextBytesLocals(m, resource, accessorNames, oneofHelpers)
 		serialization = append(serialization,
 			g.generateToText(m),
-			g.generateFromText(m),
+			g.generateFromText(m, bytesLocals),
 		)
 	}
 	serialization = append(serialization, g.generateToString(m))

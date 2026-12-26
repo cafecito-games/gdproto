@@ -62,6 +62,21 @@ func test_enum_variant_round_trip():
 	expect_equal(decoded.get_choice_case(), OneofOneofHost.ChoiceOneOf.OUTCOME)
 	expect_equal(decoded.get_outcome(), OneofOutcome.Outcome.OUTCOME_WIN)
 
+func test_bytes_variant_round_trip():
+	var msg := OneofOneofHost.new()
+	msg.set_raw("oneof-bytes".to_utf8_buffer())
+	expect_equal(msg.get_choice_case(), OneofOneofHost.ChoiceOneOf.RAW)
+
+	var decoded := OneofOneofHost.new()
+	expect_equal(decoded.from_bytes(msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded.get_choice_case(), OneofOneofHost.ChoiceOneOf.RAW)
+	expect_equal(decoded.get_raw(), "oneof-bytes".to_utf8_buffer())
+
+	var text_decoded := OneofOneofHost.new()
+	expect_equal(text_decoded.from_text(msg.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(text_decoded.get_choice_case(), OneofOneofHost.ChoiceOneOf.RAW)
+	expect_equal(text_decoded.get_raw(), "oneof-bytes".to_utf8_buffer())
+
 func test_switching_all_categories_resets_previous_arms():
 	var msg := OneofOneofHost.new()
 	msg.set_number(7)

@@ -257,7 +257,7 @@ static func get_field_number(tag: int) -> int:
 static func escape_string_text_format(value: String) -> String:
 	"""Escape string for text format output."""
 	var result: String = ""
-	for i in range(value.length()):
+	for i: int in range(value.length()):
 		var ch: String = value[i]
 		match ch:
 			"\n":
@@ -284,7 +284,7 @@ static func escape_string_text_format(value: String) -> String:
 static func escape_bytes_text_format(value: PackedByteArray) -> String:
 	"""Escape bytes for text format output."""
 	var result: String = ""
-	for byte in value:
+	for byte: int in value:
 		if (
 				byte >= 32
 				and byte < 127

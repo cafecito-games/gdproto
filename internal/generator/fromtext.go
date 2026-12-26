@@ -1,11 +1,73 @@
 package generator
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cafecito-games/gdproto/internal/ast"
 	"github.com/cafecito-games/gdproto/internal/gdast"
 )
+
+// fromTextEnclosingLocals lists identifiers already in scope at a field match
+// arm inside `from_text`, so allocated per-site locals never shadow them.
+var fromTextEnclosingLocals = []string{
+	"depth",
+	"field_name",
+	"name_result",
+	"pos",
+	"str_result",
+	"text",
+}
+
+// allocateFromTextBytesLocals assigns a unique typed local variable name per
+// `bytes` field emission site in `from_text`, checked against the generated
+// class's declaration namespace and enclosing `from_text` locals.
+func (g *generator) allocateFromTextBytesLocals(
+	message *ast.Message,
+	resource bool,
+	accessors accessorNames,
+	oneofHelpers map[*ast.Oneof]string,
+) map[*ast.Field]string {
+	used := g.messageDeclarationNamespace(message, resource, accessors, oneofHelpers)
+	for _, nativeMethod := range sortedNativeMethods() {
+		used[nativeMethod] = true
+	}
+	for _, localName := range fromTextEnclosingLocals {
+		used[localName] = true
+	}
+
+	result := map[*ast.Field]string{}
+	allocateForField := func(field *ast.Field) {
+		if field.Repeated || field.FieldType != "bytes" {
+			return
+		}
+		candidate := "text_value"
+		for suffix := 2; used[candidate]; suffix++ {
+			candidate = "text_value_" + strconv.Itoa(suffix)
+		}
+		used[candidate] = true
+		result[field] = candidate
+	}
+
+	for _, field := range message.Fields {
+		allocateForField(field)
+	}
+	for _, oneof := range message.Oneofs {
+		for _, field := range oneof.Fields {
+			allocateForField(field)
+		}
+	}
+	return result
+}
+
+func sortedNativeMethods() []string {
+	methods := make([]string, 0, len(resourceNativeMethods))
+	for method := range resourceNativeMethods {
+		methods = append(methods, method)
+	}
+	return methods
+}
 
 // generateFromText emits the `from_text` method that parses the protobuf text
 // format produced by `to_text` and populates the message's fields. Each field
@@ -15,7 +77,7 @@ import (
 // The body is assembled as a single gdast.RawStatement because the per-field
 // snippets are highly templated and byte-identity to the upstream Python
 // generator is the primary correctness criterion for this method.
-func (g *generator) generateFromText(m *ast.Message) gdast.Function {
+func (g *generator) generateFromText(m *ast.Message, bytesLocals map[*ast.Field]string) gdast.Function {
 	if isEmptyMessage(m) {
 		return gdast.Function{
 			Name:       "from_text",
@@ -52,11 +114,11 @@ func (g *generator) generateFromText(m *ast.Message) gdast.Function {
 
 	// Field cases (declaration order: regular fields, oneof fields, map fields).
 	for _, f := range m.Fields {
-		b.WriteString(g.fromTextFieldCase(f, ""))
+		b.WriteString(g.fromTextFieldCase(f, "", bytesLocals))
 	}
 	for _, oneof := range m.Oneofs {
 		for _, f := range oneof.Fields {
-			b.WriteString(g.fromTextFieldCase(f, oneof.Name))
+			b.WriteString(g.fromTextFieldCase(f, oneof.Name, bytesLocals))
 		}
 	}
 	for _, mf := range m.Maps {
@@ -100,7 +162,7 @@ func (g *generator) generateFromText(m *ast.Message) gdast.Function {
 // fromTextFieldCase emits the `match` case for a single field. Indentation is
 // relative to the function body root (two tabs lead each line, since the case
 // body lives inside `match` inside `while`).
-func (g *generator) fromTextFieldCase(f *ast.Field, oneofGroup string) string {
+func (g *generator) fromTextFieldCase(f *ast.Field, oneofGroup string, bytesLocals map[*ast.Field]string) string {
 	var b strings.Builder
 	b.WriteString("\t\t\"" + f.Name + "\":\n")
 	b.WriteString("\t\t\t# Parse colon\n")
@@ -120,7 +182,12 @@ func (g *generator) fromTextFieldCase(f *ast.Field, oneofGroup string) string {
 	case f.FieldType == "string":
 		b.WriteString(fromTextStringBody(f, oneofGroup, false))
 	case f.FieldType == "bytes":
-		b.WriteString(fromTextBytesBody(f, oneofGroup))
+		localValueName, ok := bytesLocals[f]
+		if !ok || localValueName == "" {
+			g.recordError(fmt.Errorf("field %q in %s: missing allocated from_text local name", f.Name, g.sourceName))
+			return ""
+		}
+		b.WriteString(fromTextBytesBody(f, oneofGroup, localValueName))
 	case f.FieldType == "float" || f.FieldType == "double":
 		b.WriteString(fromTextFloatBody(f, oneofGroup))
 	case f.FieldType == "bool":
@@ -178,12 +245,13 @@ func fromTextStringBody(f *ast.Field, oneofGroup string, repeated bool) string {
 // ASCII/UTF-8 payloads; non-UTF-8 byte sequences won't survive intact, but the
 // generated script still compiles, which is what kept us from generating it as
 // a scalar number assignment.
-func fromTextBytesBody(f *ast.Field, oneofGroup string) string {
+func fromTextBytesBody(f *ast.Field, oneofGroup, localValueName string) string {
 	var b strings.Builder
 	b.WriteString("\t\t\tvar str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(text, pos)\n")
 	b.WriteString("\t\t\tif \"error\" in str_result:\n")
 	b.WriteString("\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
-	b.WriteString("\t\t\t_" + f.Name + " = (str_result[\"value\"] as String).to_utf8_buffer()\n")
+	b.WriteString("\t\t\tvar " + localValueName + ": String = str_result[\"value\"]\n")
+	b.WriteString("\t\t\t_" + f.Name + " = " + localValueName + ".to_utf8_buffer()\n")
 	b.WriteString(oneofAssignment(oneofGroup, f.Name))
 	b.WriteString("\t\t\tpos = str_result[\"pos\"]\n")
 	return b.String()

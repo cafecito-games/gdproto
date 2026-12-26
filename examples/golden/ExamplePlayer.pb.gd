@@ -193,7 +193,7 @@ func to_bytes() -> PackedByteArray:
 		result.append_array(ProtoCoreUtils.encode_varint(32))
 		result.append_array(ProtoCoreUtils.encode_varint(_status))
 	# Field inventory (repeated)
-	for item in _inventory:
+	for item: String in _inventory:
 		result.append_array(ProtoCoreUtils.encode_varint(42))
 		var str_data: PackedByteArray = ProtoCoreUtils.encode_string(item)
 		result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
@@ -219,7 +219,7 @@ func to_bytes() -> PackedByteArray:
 			result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
 			result.append_array(str_data)
 	# Map field stats
-	for key in _stats:
+	for key: String in _stats:
 		var value: int = _stats[key]
 
 		# Build map entry
@@ -240,7 +240,7 @@ func to_bytes() -> PackedByteArray:
 		result.append_array(ProtoCoreUtils.encode_varint(entry.size()))
 		result.append_array(entry)
 	# Map field status_effects
-	for key in _status_effects:
+	for key: String in _status_effects:
 		var value: ExamplePlayerStatus.PlayerStatus = _status_effects[key]
 
 		# Build map entry
@@ -556,7 +556,7 @@ func to_text(indent_level: int = 0) -> String:
 		result += indent + "status: " + _get_enum_name_status(_status) + "\n"
 
 	# Repeated field inventory
-	for item in _inventory:
+	for item: String in _inventory:
 		result += indent + 'inventory: "' + ProtoCoreUtils.escape_string_text_format(item) + '"\n'
 
 	# Field position
@@ -575,7 +575,7 @@ func to_text(indent_level: int = 0) -> String:
 			) + '"\n'
 
 	# Map field stats
-	for key in _stats:
+	for key: String in _stats:
 		var value: int = _stats[key]
 		result += indent + "stats {\n"
 		var inner_indent: String = "\t".repeat(indent_level + 1)
@@ -586,7 +586,7 @@ func to_text(indent_level: int = 0) -> String:
 		result += indent + "}\n"
 
 	# Map field status_effects
-	for key in _status_effects:
+	for key: String in _status_effects:
 		var value: ExamplePlayerStatus.PlayerStatus = _status_effects[key]
 		result += indent + "status_effects {\n"
 		var inner_indent: String = "\t".repeat(indent_level + 1)

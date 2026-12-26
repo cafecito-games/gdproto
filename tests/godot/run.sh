@@ -61,16 +61,29 @@ protoc \
     -I "$REPO_ROOT/proto" \
     google/protobuf/timestamp.proto
 
-if ! grep -q '^gdscript/warnings/treat_warnings_as_errors=true$' "$GODOT_PROJECT/project.godot"; then
-    echo "error: test Godot project must keep strict GDScript warnings enabled" >&2
-    exit 1
-fi
+required_strict_settings=(
+    "gdscript/warnings/treat_warnings_as_errors=true"
+    "gdscript/warnings/untyped_declaration=2"
+    "gdscript/warnings/inferred_declaration=2"
+    "gdscript/warnings/unsafe_property_access=2"
+    "gdscript/warnings/unsafe_method_access=2"
+    "gdscript/warnings/unsafe_call_argument=2"
+    "gdscript/warnings/unsafe_cast=2"
+    "gdscript/warnings/unsafe_void_return=2"
+)
+for setting in "${required_strict_settings[@]}"; do
+    if ! grep -Fxq "$setting" "$GODOT_PROJECT/project.godot"; then
+        echo "error: test Godot project is missing strict GDScript setting '$setting'" >&2
+        exit 1
+    fi
+done
 
 project_backup="$(mktemp)"
 cp "$GODOT_PROJECT/project.godot" "$project_backup"
 vest_log=""
 no_text_project=""
 no_text_vest_log=""
+strict_temp_dirs=()
 cleanup() {
     if [[ -f "$project_backup" ]]; then
         cp "$project_backup" "$GODOT_PROJECT/project.godot"
@@ -85,12 +98,60 @@ cleanup() {
     if [[ -n "${no_text_project:-}" && -d "$no_text_project" ]]; then
         rm -rf "$no_text_project"
     fi
+    for dir in ${strict_temp_dirs[@]+"${strict_temp_dirs[@]}"}; do
+        if [[ -n "$dir" && -d "$dir" ]]; then
+            rm -rf "$dir"
+        fi
+    done
 }
 trap cleanup EXIT
 
-# The checked-in project.godot keeps strict warnings enabled so generated
-# scripts fail during import if they are not strict-clean.
-"$GODOT" --headless --path "$GODOT_PROJECT" --import
+# Compile and instantiate every generated .gd script under the full strict
+# warning configuration. Godot's `--import` step only scans class_name headers
+# without compiling script bodies, so a dedicated strict SceneTree runner loads
+# every generated script directly before the project is relaxed for Vest.
+run_strict_compile_gate() {
+    local generated_source_dir="$1"
+    local profile_label="$2"
+    local strict_project
+    strict_project="$(mktemp -d)"
+    strict_temp_dirs+=("$strict_project")
+
+    awk '
+        /^\[editor_plugins\]$/ { skip = 1; next }
+        /^\[/ { skip = 0 }
+        skip != 1 { print }
+    ' "$project_backup" > "$strict_project/project.godot"
+
+    mkdir -p "$strict_project/generated"
+    cp -R "$generated_source_dir"/. "$strict_project/generated/"
+    cp "$HERE/fixtures/strict_compile_check.gd" "$strict_project/strict_compile_check.gd"
+
+    local expected_count
+    expected_count="$(find "$strict_project/generated" -maxdepth 1 -type f -name '*.gd' | wc -l | tr -d ' ')"
+    if [[ "$expected_count" -eq 0 ]]; then
+        echo "error: strict compile gate ($profile_label) found no generated .gd files" >&2
+        exit 1
+    fi
+
+    "$GODOT" --headless --path "$strict_project" --import
+
+    local strict_log="$strict_project/strict_compile.log"
+    if ! "$GODOT" --headless --path "$strict_project" -s res://strict_compile_check.gd 2>&1 | tee "$strict_log"; then
+        echo "error: strict GDScript compile check failed ($profile_label)" >&2
+        exit 1
+    fi
+    if grep -E 'SCRIPT ERROR:|SCRIPT WARNING:|Parse Error:|Compile Error:' "$strict_log" >/dev/null; then
+        echo "error: strict GDScript compile check reported script errors or warnings ($profile_label)" >&2
+        exit 1
+    fi
+    if ! grep -Fx "STRICT_COMPILE_OK count=$expected_count" "$strict_log" >/dev/null; then
+        echo "error: strict GDScript compile check did not confirm all $expected_count scripts ($profile_label)" >&2
+        exit 1
+    fi
+}
+
+run_strict_compile_gate "$GENERATED_DIR" "emit_text_format=true"
 
 # Vest and the handwritten fixture tests are not strict-clean. Keep the strict
 # import above as the generated-code gate, then temporarily relax the project
@@ -192,7 +253,7 @@ if grep -rnE 'func (to_text|from_text)\(|\.(to_text|from_text)\(' "$no_text_proj
     exit 1
 fi
 
-"$GODOT" --headless --path "$no_text_project" --import
+run_strict_compile_gate "$no_text_project/generated" "emit_text_format=false"
 
 awk '
     /^\[debug\]$/ { skip = 1; next }
