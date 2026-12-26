@@ -109,16 +109,20 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		}
 	}
 
+	declarationNamespace := g.messageDeclarationNamespace(m, resource, accessorNames, oneofHelpers)
+	for _, nativeMethod := range sortedNativeMethods() {
+		declarationNamespace[nativeMethod] = true
+	}
 	serialization := []gdast.Node{
 		gdast.Comment{Text: "Serialization"},
 		g.generateToBytes(m),
-		g.generateFromBytes(m),
+		g.generateFromBytes(m, oneofHelpers, declarationNamespace),
 	}
 	if g.options.EmitTextFormat {
 		bytesLocals := g.allocateFromTextBytesLocals(m, resource, accessorNames, oneofHelpers)
 		serialization = append(serialization,
 			g.generateToText(m),
-			g.generateFromText(m, bytesLocals),
+			g.generateFromText(m, oneofHelpers, declarationNamespace, bytesLocals),
 		)
 	}
 	serialization = append(serialization, g.generateToString(m))

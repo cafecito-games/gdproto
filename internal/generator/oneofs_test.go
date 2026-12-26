@@ -120,6 +120,140 @@ message AllTypes {
 	} {
 		assert.Contains(t, helperBody, want)
 	}
+
+	expectedGetters := []struct {
+		header        string
+		caseConstant  string
+		backingField  string
+		defaultReturn string
+	}{
+		{"func get_int_arm() -> int:", "ChoiceOneOf.INT_ARM", "_int_arm", "0"},
+		{"func get_long_arm() -> int:", "ChoiceOneOf.LONG_ARM", "_long_arm", "0"},
+		{"func get_float_arm() -> float:", "ChoiceOneOf.FLOAT_ARM", "_float_arm", "0.0"},
+		{"func get_double_arm() -> float:", "ChoiceOneOf.DOUBLE_ARM", "_double_arm", "0.0"},
+		{"func get_bool_arm() -> bool:", "ChoiceOneOf.BOOL_ARM", "_bool_arm", "false"},
+		{"func get_string_arm() -> String:", "ChoiceOneOf.STRING_ARM", "_string_arm", `""`},
+		{"func get_bytes_arm() -> PackedByteArray:", "ChoiceOneOf.BYTES_ARM", "_bytes_arm", "PackedByteArray()"},
+		{"func get_top_enum_arm() -> AllTypesTopMode.TopMode:", "ChoiceOneOf.TOP_ENUM_ARM", "_top_enum_arm", "0 as AllTypesTopMode.TopMode"},
+		{"func get_local_enum_arm() -> LocalState:", "ChoiceOneOf.LOCAL_ENUM_ARM", "_local_enum_arm", "0 as LocalState"},
+		{"func get_message_arm() -> AllTypesSubPayload:", "ChoiceOneOf.MESSAGE_ARM", "_message_arm", "null"},
+	}
+	for _, expected := range expectedGetters {
+		getterBody := extractFunctionBody(t, rendered, expected.header)
+		wantBody := fmt.Sprintf(
+			"%s\n\tif _oneof_choice == %s:\n\t\treturn %s\n\treturn %s",
+			expected.header,
+			expected.caseConstant,
+			expected.backingField,
+			expected.defaultReturn,
+		)
+		assert.Equal(t, wantBody, strings.TrimSpace(getterBody))
+	}
+}
+
+func TestOneofDecodeAndToStringMaintainSingleActiveArm(t *testing.T) {
+	const source = `syntax = "proto3";
+
+enum TopMode {
+  TOP_MODE_UNSPECIFIED = 0;
+  TOP_MODE_ACTIVE = 1;
+}
+
+message SubPayload {
+  string note = 1;
+}
+
+message AllDecode {
+  string select_choice = 100;
+
+  oneof choice {
+    int32 int_arm = 1;
+    sint32 sint_arm = 2;
+    fixed32 fixed_arm = 3;
+    float float_arm = 4;
+    bool bool_arm = 5;
+    string string_arm = 6;
+    bytes bytes_arm = 7;
+    TopMode enum_arm = 8;
+    SubPayload message_arm = 9;
+  }
+}
+`
+	files := generateFromSource(t, source, "all_decode.proto")
+	allDecode := findFile(files, "AllDecodeAllDecode")
+	require.NotNil(t, allDecode)
+	rendered := mustSource(t, *allDecode)
+
+	fromBytesBody := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+	assert.NotContains(t, fromBytesBody, "_oneof_choice =")
+	for _, pair := range []struct {
+		transition string
+		assignment string
+	}{
+		{"_select_choice_2(ChoiceOneOf.INT_ARM)", `_int_arm = result["value"]`},
+		{"_select_choice_2(ChoiceOneOf.SINT_ARM)", `_sint_arm = ProtoCoreUtils.decode_zigzag32(result["value"])`},
+		{"_select_choice_2(ChoiceOneOf.FIXED_ARM)", `_fixed_arm = ProtoCoreUtils.decode_fixed32(data, offset)`},
+		{"_select_choice_2(ChoiceOneOf.FLOAT_ARM)", `_float_arm = ProtoCoreUtils.decode_float(data, offset)`},
+		{"_select_choice_2(ChoiceOneOf.BOOL_ARM)", `_bool_arm = result["value"] != 0`},
+		{"_select_choice_2(ChoiceOneOf.STRING_ARM)", `_string_arm = ProtoCoreUtils.decode_string(data, offset, length)`},
+		{"_select_choice_2(ChoiceOneOf.BYTES_ARM)", `_bytes_arm = data.slice(offset, offset + length)`},
+		{"_select_choice_2(ChoiceOneOf.ENUM_ARM)", `_enum_arm = result["value"] as AllDecodeTopMode.TopMode`},
+		{"_select_choice_2(ChoiceOneOf.MESSAGE_ARM)", `_message_arm = msg_item`},
+	} {
+		transitionIndex := strings.Index(fromBytesBody, pair.transition)
+		assignmentIndex := strings.Index(fromBytesBody, pair.assignment)
+		require.NotEqual(t, -1, transitionIndex, "from_bytes missing %q\n%s", pair.transition, fromBytesBody)
+		require.NotEqual(t, -1, assignmentIndex, "from_bytes missing %q\n%s", pair.assignment, fromBytesBody)
+		assert.Less(t, transitionIndex, assignmentIndex, "transition %q must precede %q", pair.transition, pair.assignment)
+	}
+	assert.Contains(t, fromBytesBody, "var msg_result: ProtoCoreUtils.ProtobufError = msg_item.from_bytes(msg_data)")
+
+	fromTextBody := extractFunctionBody(t, rendered, "func from_text(text: String) -> ProtoCoreUtils.ProtobufError:")
+	assert.NotContains(t, fromTextBody, "_oneof_choice =")
+	for _, pair := range []struct {
+		transition string
+		assignment string
+	}{
+		{"_select_choice_2(ChoiceOneOf.INT_ARM)", "_int_arm = num_result.int_value"},
+		{"_select_choice_2(ChoiceOneOf.SINT_ARM)", "_sint_arm = num_result.int_value"},
+		{"_select_choice_2(ChoiceOneOf.FIXED_ARM)", "_fixed_arm = num_result.int_value"},
+		{"_select_choice_2(ChoiceOneOf.FLOAT_ARM)", "_float_arm = float_result.float_value"},
+		{"_select_choice_2(ChoiceOneOf.BOOL_ARM)", `_bool_arm = id_result["value"] == "true"`},
+		{"_select_choice_2(ChoiceOneOf.STRING_ARM)", `_string_arm = str_result["value"]`},
+		{"_select_choice_2(ChoiceOneOf.BYTES_ARM)", `_bytes_arm = text_value.to_utf8_buffer()`},
+		{"_select_choice_2(ChoiceOneOf.ENUM_ARM)", "_enum_arm = enum_value as AllDecodeTopMode.TopMode"},
+		{"_select_choice_2(ChoiceOneOf.ENUM_ARM)", "_enum_arm = enum_result.int_value as AllDecodeTopMode.TopMode"},
+		{"_select_choice_2(ChoiceOneOf.MESSAGE_ARM)", "_message_arm = msg_instance"},
+	} {
+		assert.Contains(t, fromTextBody, pair.transition+"\n")
+		assert.Contains(t, fromTextBody, pair.assignment)
+	}
+	// Verify enum has transition in both symbolic and numeric branches before assignment.
+	assert.Equal(t, 2, strings.Count(fromTextBody, "_select_choice_2(ChoiceOneOf.ENUM_ARM)"))
+
+	toStringBody := extractFunctionBody(t, rendered, "func _to_string() -> String:")
+	assert.Contains(t, toStringBody, "\tmatch _oneof_choice:\n\t\tChoiceOneOf.INT_ARM:")
+
+	t.Run("oneof message decode temporaries avoid colliding with class declarations", func(t *testing.T) {
+		const collidingSource = `syntax = "proto3";
+message Payload { string note = 1; }
+message CollidingDecode {
+  enum msg_item { MSG_ITEM_UNSPECIFIED = 0; }
+  enum msg_instance { MSG_INSTANCE_UNSPECIFIED = 0; }
+  oneof choice {
+    Payload payload = 1;
+  }
+}
+`
+		collidingFiles := generateFromSource(t, collidingSource, "colliding_decode.proto")
+		colliding := findFile(collidingFiles, "CollidingDecodeCollidingDecode")
+		require.NotNil(t, colliding)
+		collidingRendered := mustSource(t, *colliding)
+		assert.Contains(t, collidingRendered, "var msg_item_2: CollidingDecodePayload = CollidingDecodePayload.new()")
+		assert.Contains(t, collidingRendered, "_payload = msg_item_2")
+		assert.Contains(t, collidingRendered, "var msg_instance_2: CollidingDecodePayload = CollidingDecodePayload.new()")
+		assert.Contains(t, collidingRendered, "_payload = msg_instance_2")
+	})
 }
 
 func TestOneofMultipleGroupsRemainIndependent(t *testing.T) {

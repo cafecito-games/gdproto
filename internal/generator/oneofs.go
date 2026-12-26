@@ -2,6 +2,7 @@ package generator
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cafecito-games/gdproto/internal/ast"
@@ -52,13 +53,107 @@ func oneofTransitionHelperPreferredName(oneofName string) string {
 	return "_select_" + oneofName
 }
 
+var fromBytesOneofMessageEnclosingLocals = []string{
+	"data",
+	"field_number",
+	"length",
+	"length_result",
+	"msg_data",
+	"msg_result",
+	"offset",
+	"tag",
+	"tag_result",
+	"wire_type",
+}
+
+var fromTextOneofMessageEnclosingLocals = []string{
+	"depth",
+	"field_name",
+	"msg_start",
+	"msg_text",
+	"name_result",
+	"parse_result",
+	"pos",
+	"str_result",
+	"text",
+}
+
+// oneofTransition carries the allocated private transition helper, target case
+// constant, and collision-safe temporary message variable names used when
+// activating a oneof arm.
+type oneofTransition struct {
+	helperName            string
+	enumValue             string
+	fromBytesMessageLocal string
+	fromTextMessageLocal  string
+}
+
+func newOneofTransition(
+	oneof *ast.Oneof,
+	field *ast.Field,
+	oneofHelpers map[*ast.Oneof]string,
+	declarationNamespace map[string]bool,
+) *oneofTransition {
+	helperName := oneofHelpers[oneof]
+	if helperName == "" {
+		helperName = oneofTransitionHelperPreferredName(oneof.Name)
+	}
+	return &oneofTransition{
+		helperName:            helperName,
+		enumValue:             oneofEnumQualified(oneof.Name, field.Name),
+		fromBytesMessageLocal: allocateCollisionSafeLocal("msg_item", declarationNamespace, fromBytesOneofMessageEnclosingLocals),
+		fromTextMessageLocal:  allocateCollisionSafeLocal("msg_instance", declarationNamespace, fromTextOneofMessageEnclosingLocals),
+	}
+}
+
+func allocateCollisionSafeLocal(preferred string, declarationNamespace map[string]bool, enclosingLocals []string) string {
+	enclosing := make(map[string]bool, len(enclosingLocals))
+	for _, localName := range enclosingLocals {
+		enclosing[localName] = true
+	}
+	candidate := preferred
+	for suffix := 2; declarationNamespace[candidate] || enclosing[candidate]; suffix++ {
+		candidate = preferred + "_" + strconv.Itoa(suffix)
+	}
+	return candidate
+}
+
+func (transition *oneofTransition) statement() gdast.Statement {
+	return gdast.ExpressionStatement{
+		Expression: gdast.Call(
+			transition.helperName,
+			gdast.RawExpression{Code: transition.enumValue},
+		),
+	}
+}
+
+func (transition *oneofTransition) line(indent string) string {
+	if transition == nil {
+		return ""
+	}
+	return indent + transition.helperName + "(" + transition.enumValue + ")\n"
+}
+
+// resolveOneofArmDefaults validates and returns the reset default expression
+// for every arm in a oneof group, recording fail-closed errors once per field.
+func (g *generator) resolveOneofArmDefaults(messageName string, oneof *ast.Oneof) map[*ast.Field]string {
+	defaults := make(map[*ast.Field]string, len(oneof.Fields))
+	for _, field := range oneof.Fields {
+		defaultExpression, ok := g.oneofArmResetDefault(messageName, oneof.Name, field)
+		if ok {
+			defaults[field] = defaultExpression
+		}
+	}
+	return defaults
+}
+
 // generateOneofTransitionHelper emits the shared private helper that resets all
 // backing arms of a oneof group to their generated defaults when switching to a
 // different case, while leaving state untouched on a same-case transition.
 func (g *generator) generateOneofTransitionHelper(
-	messageName string,
 	oneof *ast.Oneof,
 	helperName string,
+	armDefaults map[*ast.Field]string,
 ) gdast.Function {
 	enumName := oneofEnumName(oneof.Name)
 	trackingVar := oneofTrackingVar(oneof.Name)
@@ -70,7 +165,7 @@ func (g *generator) generateOneofTransitionHelper(
 		},
 	}
 	for _, field := range oneof.Fields {
-		defaultExpression, ok := g.oneofArmResetDefault(messageName, oneof.Name, field)
+		defaultExpression, ok := armDefaults[field]
 		if !ok {
 			continue
 		}

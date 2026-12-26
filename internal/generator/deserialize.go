@@ -26,7 +26,11 @@ func varintResultVar(name, code string) gdast.VarDeclaration {
 // reference Python generator: a while-loop reads tag/wire-type pairs, then
 // dispatches on field number via a match statement; each case implements the
 // per-field decode for its wire format.
-func (g *generator) generateFromBytes(m *ast.Message) gdast.Function {
+func (g *generator) generateFromBytes(
+	m *ast.Message,
+	oneofHelpers map[*ast.Oneof]string,
+	declarationNamespace map[string]bool,
+) gdast.Function {
 	if isEmptyMessage(m) {
 		return gdast.Function{
 			Name:       "from_bytes",
@@ -59,7 +63,7 @@ func (g *generator) generateFromBytes(m *ast.Message) gdast.Function {
 	for _, f := range m.Fields {
 		cases = append(cases, gdast.MatchCase{
 			Pattern: strconv.Itoa(f.Number),
-			Body:    g.fieldDeserialization(f),
+			Body:    g.fieldDeserialization(f, nil),
 		})
 	}
 	for _, mf := range m.Maps {
@@ -74,14 +78,10 @@ func (g *generator) generateFromBytes(m *ast.Message) gdast.Function {
 	}
 	for _, o := range m.Oneofs {
 		for _, f := range o.Fields {
-			body := g.fieldDeserialization(f)
-			body = append(body, rawf("%s = %s",
-				oneofTrackingVar(o.Name),
-				oneofEnumQualified(o.Name, f.Name),
-			))
+			transition := newOneofTransition(o, f, oneofHelpers, declarationNamespace)
 			cases = append(cases, gdast.MatchCase{
 				Pattern: strconv.Itoa(f.Number),
-				Body:    body,
+				Body:    g.fieldDeserialization(f, transition),
 			})
 		}
 	}
@@ -203,13 +203,13 @@ func skipUnknownFieldMatch() gdast.MatchStatement {
 }
 
 // fieldDeserialization emits the body of a single match case, including the
-// leading comment, for a regular or repeated field.
-func (g *generator) fieldDeserialization(f *ast.Field) []gdast.Statement {
+// leading comment, for a regular, oneof, or repeated field.
+func (g *generator) fieldDeserialization(f *ast.Field, transition *oneofTransition) []gdast.Statement {
 	out := []gdast.Statement{gdast.Comment{Text: fmt.Sprintf("Field %s", f.Name)}}
 	if f.Repeated {
 		out = append(out, g.repeatedFieldDeserialization(f)...)
 	} else {
-		out = append(out, g.singleFieldDeserialization(f)...)
+		out = append(out, g.singleFieldDeserialization(f, transition)...)
 		if tracksScalarPresence(f) {
 			out = append(out, gdast.Assign(g.presenceVar(f), gdast.Lit(true)))
 		}
@@ -218,39 +218,41 @@ func (g *generator) fieldDeserialization(f *ast.Field) []gdast.Statement {
 }
 
 // singleFieldDeserialization decodes a non-repeated scalar/message/enum field
-// inline into its private storage variable, then advances `offset`.
-func (g *generator) singleFieldDeserialization(f *ast.Field) []gdast.Statement {
+// inline into its private storage variable, then advances `offset`. When
+// transition is non-nil, the group's transition helper runs after validation
+// succeeds and before writing the decoded value so sibling arms are cleared.
+func (g *generator) singleFieldDeserialization(f *ast.Field, transition *oneofTransition) []gdast.Statement {
 	fieldVar := "_" + f.Name
 	if g.isEnumField(f) {
-		return enumVarintAssign(fieldVar, g.renderedFieldType(f))
+		return enumVarintAssign(fieldVar, g.renderedFieldType(f), transition)
 	}
 	switch f.FieldType {
 	case "int32", "int64", "uint32", "uint64", "bool":
-		return varintAssign(fieldVar, f.FieldType == "bool")
+		return varintAssign(fieldVar, f.FieldType == "bool", transition)
 	case "sint32":
-		return zigzagAssign(fieldVar, "ProtoCoreUtils.decode_zigzag32")
+		return zigzagAssign(fieldVar, "ProtoCoreUtils.decode_zigzag32", transition)
 	case "sint64":
-		return zigzagAssign(fieldVar, "ProtoCoreUtils.decode_zigzag64")
+		return zigzagAssign(fieldVar, "ProtoCoreUtils.decode_zigzag64", transition)
 	case "float":
-		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_float", 4)
+		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_float", 4, transition)
 	case "double":
-		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_double", 8)
+		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_double", 8, transition)
 	case "fixed32":
-		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_fixed32", 4)
+		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_fixed32", 4, transition)
 	case "sfixed32":
-		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_sfixed32", 4)
+		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_sfixed32", 4, transition)
 	case "fixed64":
-		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_fixed64", 8)
+		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_fixed64", 8, transition)
 	case "sfixed64":
-		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_sfixed64", 8)
+		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_sfixed64", 8, transition)
 	case "string":
-		return stringAssign(fieldVar)
+		return stringAssign(fieldVar, transition)
 	case "bytes":
-		return bytesAssign(fieldVar)
+		return bytesAssign(fieldVar, transition)
 	default:
 		// Treated as a message type (also covers enum-typed nullable refs).
 		typeName := g.renderedFieldType(f)
-		return messageAssign(fieldVar, typeName)
+		return messageAssign(fieldVar, typeName, transition)
 	}
 }
 
@@ -286,8 +288,8 @@ func (g *generator) repeatedFieldDeserialization(f *ast.Field) []gdast.Statement
 // enumVarintAssign decodes a varint into fieldVar, casting the integer value
 // to the field's enum type so Godot's INT_AS_ENUM_WITHOUT_CAST warning stays
 // silent.
-func enumVarintAssign(fieldVar, enumType string) []gdast.Statement {
-	return []gdast.Statement{
+func enumVarintAssign(fieldVar, enumType string, transition *oneofTransition) []gdast.Statement {
+	statements := []gdast.Statement{
 		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
 		gdast.IfStatement{
 			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
@@ -295,14 +297,20 @@ func enumVarintAssign(fieldVar, enumType string) []gdast.Statement {
 				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
 			},
 		},
+	}
+	if transition != nil {
+		statements = append(statements, transition.statement())
+	}
+	statements = append(statements,
 		rawf(`%s = result["value"] as %s`, fieldVar, enumType),
 		rawf(`offset += result["size"]`),
-	}
+	)
+	return statements
 }
 
 // varintAssign decodes a varint into fieldVar. When asBool, the assignment
 // converts the integer to a bool via `!= 0`.
-func varintAssign(fieldVar string, asBool bool) []gdast.Statement {
+func varintAssign(fieldVar string, asBool bool, transition *oneofTransition) []gdast.Statement {
 	stmts := []gdast.Statement{
 		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
 		gdast.IfStatement{
@@ -311,6 +319,9 @@ func varintAssign(fieldVar string, asBool bool) []gdast.Statement {
 				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
 			},
 		},
+	}
+	if transition != nil {
+		stmts = append(stmts, transition.statement())
 	}
 	if asBool {
 		stmts = append(stmts, rawf(`%s = result["value"] != 0`, fieldVar))
@@ -323,8 +334,8 @@ func varintAssign(fieldVar string, asBool bool) []gdast.Statement {
 
 // zigzagAssign decodes a varint then applies a zig-zag transform to recover
 // the signed value before assigning into fieldVar.
-func zigzagAssign(fieldVar, decodeFunc string) []gdast.Statement {
-	return []gdast.Statement{
+func zigzagAssign(fieldVar, decodeFunc string, transition *oneofTransition) []gdast.Statement {
+	statements := []gdast.Statement{
 		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
 		gdast.IfStatement{
 			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
@@ -332,29 +343,44 @@ func zigzagAssign(fieldVar, decodeFunc string) []gdast.Statement {
 				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
 			},
 		},
+	}
+	if transition != nil {
+		statements = append(statements, transition.statement())
+	}
+	statements = append(statements,
 		rawf(`%s = %s(result["value"])`, fieldVar, decodeFunc),
 		rawf(`offset += result["size"]`),
-	}
+	)
+	return statements
 }
 
 // fixedAssign decodes a fixed-width (4 or 8 byte) value into fieldVar after
 // bounds-checking the remaining buffer.
-func fixedAssign(fieldVar, decodeFunc string, width int) []gdast.Statement {
-	return []gdast.Statement{
+func fixedAssign(fieldVar, decodeFunc string, width int, transition *oneofTransition) []gdast.Statement {
+	statements := []gdast.Statement{
 		gdast.IfStatement{
 			Condition: gdast.RawExpression{Code: fmt.Sprintf("offset + %d > data.size()", width)},
 			Body: []gdast.Statement{
 				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE"}),
 			},
 		},
+	}
+	if transition != nil {
+		statements = append(statements, transition.statement())
+	}
+	statements = append(statements,
 		rawf("%s = %s(data, offset)", fieldVar, decodeFunc),
 		rawf("offset += %d", width),
-	}
+	)
+	return statements
 }
 
 // stringAssign decodes a length-prefixed UTF-8 string into fieldVar.
-func stringAssign(fieldVar string) []gdast.Statement {
+func stringAssign(fieldVar string, transition *oneofTransition) []gdast.Statement {
 	stmts := lengthPrefixDecode()
+	if transition != nil {
+		stmts = append(stmts, transition.statement())
+	}
 	stmts = append(stmts,
 		rawf("%s = ProtoCoreUtils.decode_string(data, offset, length)", fieldVar),
 		rawf("offset += length"),
@@ -363,8 +389,11 @@ func stringAssign(fieldVar string) []gdast.Statement {
 }
 
 // bytesAssign decodes a length-prefixed raw byte slice into fieldVar.
-func bytesAssign(fieldVar string) []gdast.Statement {
+func bytesAssign(fieldVar string, transition *oneofTransition) []gdast.Statement {
 	stmts := lengthPrefixDecode()
+	if transition != nil {
+		stmts = append(stmts, transition.statement())
+	}
 	stmts = append(stmts,
 		rawf("%s = data.slice(offset, offset + length)", fieldVar),
 		rawf("offset += length"),
@@ -375,8 +404,30 @@ func bytesAssign(fieldVar string) []gdast.Statement {
 // messageAssign decodes a length-prefixed embedded message (or enum-typed
 // reference) into fieldVar by constructing a new instance and recursing into
 // its from_bytes; failures propagate the inner error code.
-func messageAssign(fieldVar, typeName string) []gdast.Statement {
+func messageAssign(fieldVar, typeName string, transition *oneofTransition) []gdast.Statement {
 	stmts := lengthPrefixDecode()
+	if transition != nil {
+		localName := transition.fromBytesMessageLocal
+		stmts = append(stmts,
+			gdast.VarDeclaration{
+				Name:         "msg_data",
+				TypeHint:     "PackedByteArray",
+				InitialValue: gdast.RawExpression{Code: "data.slice(offset, offset + length)"},
+			},
+			typedVar(localName, typeName, fmt.Sprintf("%s.new()", typeName)),
+			typedVar("msg_result", "ProtoCoreUtils.ProtobufError", fmt.Sprintf("%s.from_bytes(msg_data)", localName)),
+			gdast.IfStatement{
+				Condition: gdast.Ne(gdast.V("msg_result"), gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.NO_ERRORS"}),
+				Body: []gdast.Statement{
+					gdast.Ret(gdast.V("msg_result")),
+				},
+			},
+			transition.statement(),
+			gdast.Assign(fieldVar, gdast.V(localName)),
+			rawf("offset += length"),
+		)
+		return stmts
+	}
 	stmts = append(stmts,
 		gdast.VarDeclaration{
 			Name:         "msg_data",

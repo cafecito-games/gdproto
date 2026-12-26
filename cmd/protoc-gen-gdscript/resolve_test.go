@@ -136,7 +136,8 @@ message Outer {
 			wantContains: []string{
 				"Dictionary[String, ShadowOuterMode]",
 				"var _one: ShadowOuterMode = null",
-				"_one = ShadowOuterMode.new()",
+				"var msg_item: ShadowOuterMode = ShadowOuterMode.new()",
+				"_select_choice(ChoiceOneOf.ONE)\n\t\t\t\t_one = msg_item",
 			},
 			wantAbsent: []string{"ShadowMode", "= 0 as ShadowOuterMode"},
 		},

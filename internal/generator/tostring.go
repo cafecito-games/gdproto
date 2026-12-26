@@ -39,9 +39,17 @@ func (g *generator) generateToString(m *ast.Message) gdast.Function {
 		body = append(body, toStringMapStatement(mf))
 	}
 	for _, oneof := range m.Oneofs {
+		cases := make([]gdast.MatchCase, 0, len(oneof.Fields))
 		for _, f := range oneof.Fields {
-			body = append(body, g.toStringFieldStatement(f))
+			cases = append(cases, gdast.MatchCase{
+				Pattern: oneofEnumQualified(oneof.Name, f.Name),
+				Body:    []gdast.Statement{g.toStringFieldStatement(f)},
+			})
 		}
+		body = append(body, gdast.MatchStatement{
+			Expression: gdast.V(oneofTrackingVar(oneof.Name)),
+			Cases:      cases,
+		})
 	}
 
 	body = append(body,

@@ -51,8 +51,12 @@ func test_oneof_optional_collections_and_resource_without_text_format():
 	expect_equal(oneof_msg.get_number(), 0)
 	expect_equal(oneof_msg.get_text(), "hello")
 	var decoded_oneof := OneofOneofHost.new()
+	decoded_oneof.set_number(91)
 	expect_equal(decoded_oneof.from_bytes(oneof_msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
 	expect_equal(decoded_oneof.get_choice_case(), OneofOneofHost.ChoiceOneOf.TEXT)
+	expect_equal(decoded_oneof.has_number(), false)
+	expect_equal(decoded_oneof.get_number(), 0)
+	expect_equal(decoded_oneof.has_text(), true)
 	expect_equal(decoded_oneof.get_text(), "hello")
 
 	var opt := OptionalOptionalScalars.new()

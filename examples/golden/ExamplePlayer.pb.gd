@@ -92,7 +92,9 @@ func set_email(value: String) -> void:
 
 
 func get_email() -> String:
-	return _email
+	if _oneof_contact == ContactOneOf.EMAIL:
+		return _email
+	return ""
 
 
 func has_email() -> bool:
@@ -105,7 +107,9 @@ func set_discord(value: String) -> void:
 
 
 func get_discord() -> String:
-	return _discord
+	if _oneof_contact == ContactOneOf.DISCORD:
+		return _discord
+	return ""
 
 
 func has_discord() -> bool:
@@ -485,9 +489,9 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				var length: int = length_result["value"]
 				if offset + length > data.size():
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
+				_select_contact(ContactOneOf.EMAIL)
 				_email = ProtoCoreUtils.decode_string(data, offset, length)
 				offset += length
-				_oneof_contact = ContactOneOf.EMAIL
 			9:
 				# Field discord
 				var length_result: Dictionary[String, int] = ProtoCoreUtils.decode_varint(
@@ -500,9 +504,9 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				var length: int = length_result["value"]
 				if offset + length > data.size():
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
+				_select_contact(ContactOneOf.DISCORD)
 				_discord = ProtoCoreUtils.decode_string(data, offset, length)
 				offset += length
-				_oneof_contact = ContactOneOf.DISCORD
 			_:
 				# Skip unknown field
 				match wire_type:
@@ -748,8 +752,8 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				)
 				if "error" in str_result:
 					return ProtoCoreUtils.ProtobufError.UNDEFINED_STATE
+				_select_contact(ContactOneOf.EMAIL)
 				_email = str_result["value"]
-				_oneof_contact = ContactOneOf.EMAIL
 				pos = str_result["pos"]
 			"discord":
 				# Parse colon
@@ -763,8 +767,8 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				)
 				if "error" in str_result:
 					return ProtoCoreUtils.ProtobufError.UNDEFINED_STATE
+				_select_contact(ContactOneOf.DISCORD)
 				_discord = str_result["value"]
-				_oneof_contact = ContactOneOf.DISCORD
 				pos = str_result["pos"]
 			"stats":
 				# Parse map entry
@@ -919,9 +923,12 @@ func _to_string() -> String:
 		parts.append("stats: " + str(_stats))
 	if _status_effects.size() > 0:
 		parts.append("status_effects: " + str(_status_effects))
-	if _email != "":
-		parts.append("email: " + str(_email))
-	if _discord != "":
-		parts.append("discord: " + str(_discord))
+	match _oneof_contact:
+		ContactOneOf.EMAIL:
+			if _email != "":
+				parts.append("email: " + str(_email))
+		ContactOneOf.DISCORD:
+			if _discord != "":
+				parts.append("discord: " + str(_discord))
 
 	return "Player { " + ", ".join(parts) + " }"
