@@ -115,7 +115,7 @@ func (g *generator) oneofSerialization(
 // serializes a single regular or oneof field.
 func (g *generator) fieldSerialization(f *ast.Field) []gdast.Statement {
 	tag := (f.Number << 3) | g.fieldWireType(f)
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
 
 	if f.Repeated {
 		forBody := []gdast.Statement{
@@ -259,7 +259,7 @@ func valueSerializationForType(target, valueExpression, protoType string) []gdas
 // mapSerialization emits the comment and for-loop block that serializes a map
 // field as a sequence of length-delimited entry messages.
 func (g *generator) mapSerialization(mf *ast.MapField) []gdast.Statement {
-	fieldVar := "_" + mf.Name
+	fieldVar := g.mapStorageVar(mf)
 	tag := (mf.Number << 3) | wireTypeLengthDelimited
 	keyTag := (1 << 3) | wireType(mf.KeyType)
 	valueTag := (2 << 3) | g.mapValueWireType(mf)

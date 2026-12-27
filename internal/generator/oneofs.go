@@ -287,6 +287,56 @@ func (g *generator) generateResourceLegacyOneofSetMethod(
 	valueParam := allocateCollisionSafeLocal("value", declarationNamespace, []string{propertyParam})
 
 	var cases []gdast.MatchCase
+	for _, field := range message.Fields {
+		storageName := g.fieldStorageVar(field)
+		legacyProperty := "_" + field.Name
+		if storageName == legacyProperty {
+			continue
+		}
+		var assignStatements []gdast.Statement
+		switch {
+		case field.Repeated:
+			assignStatements = []gdast.Statement{
+				gdast.IfStatement{
+					Condition: gdast.RawExpression{Code: valueParam + " is Array"},
+					Body:      []gdast.Statement{gdast.Assign(storageName, gdast.V(valueParam))},
+				},
+			}
+		case g.isMessageLikeType(field):
+			assignStatements = []gdast.Statement{
+				gdast.Assign(storageName, gdast.V(valueParam)),
+			}
+		default:
+			assignStatements = []gdast.Statement{
+				gdast.IfStatement{
+					Condition: gdast.Ne(gdast.V(valueParam), gdast.Lit(nil)),
+					Body:      []gdast.Statement{gdast.Assign(storageName, gdast.V(valueParam))},
+				},
+			}
+		}
+		assignStatements = append(assignStatements, gdast.Ret(gdast.Lit(true)))
+		cases = append(cases, gdast.MatchCase{
+			Pattern: fmt.Sprintf("&%q", legacyProperty),
+			Body:    assignStatements,
+		})
+	}
+	for _, mapField := range message.Maps {
+		storageName := g.mapStorageVar(mapField)
+		legacyProperty := "_" + mapField.Name
+		if storageName == legacyProperty {
+			continue
+		}
+		cases = append(cases, gdast.MatchCase{
+			Pattern: fmt.Sprintf("&%q", legacyProperty),
+			Body: []gdast.Statement{
+				gdast.IfStatement{
+					Condition: gdast.RawExpression{Code: valueParam + " is Dictionary"},
+					Body:      []gdast.Statement{gdast.Assign(storageName, gdast.V(valueParam))},
+				},
+				gdast.Ret(gdast.Lit(true)),
+			},
+		})
+	}
 	for _, oneof := range message.Oneofs {
 		storeHelper := g.oneofLegacyStoreName(oneof)
 		for _, field := range oneof.Fields {

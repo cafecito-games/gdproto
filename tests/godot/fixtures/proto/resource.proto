@@ -53,3 +53,15 @@ message ResourceOneofCategories {
     string name = 9;
   }
 }
+
+message ResourceWithSetField {
+  option (gdproto.resource) = true;
+
+  string set = 1;
+  string set_2 = 2;
+
+  oneof choice {
+    int32 count = 3;
+    string label = 4;
+  }
+}

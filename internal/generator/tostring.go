@@ -44,7 +44,7 @@ func (g *generator) generateToString(
 		body = append(body, g.toStringFieldStatement(f))
 	}
 	for _, mf := range m.Maps {
-		body = append(body, toStringMapStatement(mf))
+		body = append(body, g.toStringMapStatement(mf))
 	}
 	armLocal := allocateCollisionSafeLocal("arm_value", declarationNamespace, toStringOneofEnclosingLocals)
 	for _, oneof := range m.Oneofs {
@@ -90,7 +90,7 @@ func (g *generator) generateToString(
 // message fields gate on `!= null`, and scalar/enum fields gate on the
 // proto3 zero value.
 func (g *generator) toStringFieldStatement(f *ast.Field) gdast.Statement {
-	return g.toStringFieldStatementForVar(f, "_"+f.Name)
+	return g.toStringFieldStatementForVar(f, g.fieldStorageVar(f))
 }
 
 func (g *generator) toStringFieldStatementForVar(f *ast.Field, fieldVar string) gdast.Statement {
@@ -143,8 +143,8 @@ func (g *generator) toStringFieldStatementForVar(f *ast.Field, fieldVar string) 
 
 // toStringMapStatement renders the `if _name.size() > 0: parts.append(...)`
 // block for a map field.
-func toStringMapStatement(mf *ast.MapField) gdast.Statement {
-	fieldVar := "_" + mf.Name
+func (g *generator) toStringMapStatement(mf *ast.MapField) gdast.Statement {
+	fieldVar := g.mapStorageVar(mf)
 	condition := gdast.BinaryOp{
 		Left:  gdast.Call(fieldVar + ".size"),
 		Op:    ">",

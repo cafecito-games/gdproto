@@ -76,6 +76,8 @@ func GenerateWithOptions(
 		declarations:          newDeclarationIndex(entries),
 		fieldResolutions:      map[*ast.Field]typeResolution{},
 		mapValueResolutions:   map[*ast.MapField]typeResolution{},
+		fieldStorageNames:     map[*ast.Field]string{},
+		mapStorageNames:       map[*ast.MapField]string{},
 		presenceNames:         map[*ast.Field]string{},
 		oneofTrackingNames:    map[*ast.Oneof]string{},
 		oneofStorageNames:     map[*ast.Oneof]string{},
@@ -93,6 +95,8 @@ func GenerateWithOptions(
 }
 
 type generator struct {
+	fieldStorageNames     map[*ast.Field]string
+	mapStorageNames       map[*ast.MapField]string
 	presenceNames         map[*ast.Field]string
 	oneofTrackingNames    map[*ast.Oneof]string
 	oneofStorageNames     map[*ast.Oneof]string

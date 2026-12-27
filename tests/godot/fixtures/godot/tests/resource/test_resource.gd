@@ -283,6 +283,37 @@ func test_legacy_tres_restores_float_and_subresource_oneof_arms():
 	expect_equal(loaded_child.get_child() is ResourceResourceChild, true)
 	expect_equal(loaded_child.get_child().get_value(), 91)
 	expect_equal(loaded_child.to_bytes(), child_source.to_bytes())
+
+	# Resource with regular field named `set` + oneof compiles cleanly, round-trips,
+	# and restores legacy `_set` alongside legacy `_label` from pre-single-slot .tres.
+	var set_msg := ResourceResourceWithSetField.new()
+	set_msg.set_set("regular-set-value")
+	set_msg.set_set_2("second-set-value")
+	set_msg.set_label("oneof-label")
+	expect_equal(ResourceSaver.save(set_msg, SAVE_PATH), OK)
+	var legacy_set_tres := FileAccess.get_file_as_string(SAVE_PATH).replace(
+		"_set_3 = \"regular-set-value\"",
+		"_set = \"regular-set-value\"",
+	).replace(
+		"_choice_storage = \"oneof-label\"",
+		"_label = \"oneof-label\"",
+	)
+	var set_writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	expect_equal(set_writer == null, false)
+	set_writer.store_string(legacy_set_tres)
+	set_writer.close()
+	var loaded_set := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourceResourceWithSetField
+	expect_equal(loaded_set == null, false)
+	expect_equal(loaded_set.get_set(), "regular-set-value")
+	expect_equal(loaded_set.get_set_2(), "second-set-value")
+	expect_equal(loaded_set.get_choice_case(), ResourceResourceWithSetField.ChoiceOneOf.LABEL)
+	expect_equal(loaded_set.get_label(), "oneof-label")
+	expect_equal(loaded_set.to_bytes(), set_msg.to_bytes())
+	expect_equal(loaded_set.to_text(), set_msg.to_text())
 	_remove_saved_resource()
 
 

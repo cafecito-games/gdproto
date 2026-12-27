@@ -511,6 +511,58 @@ message LegacyResourceCollide {
 		assert.Contains(t, rendered, `&"_choice_storage":`)
 		assert.Contains(t, rendered, `&"_has_count":`)
 	})
+
+	t.Run("resource regular or map field named set relocates backing variable and routes legacy _set", func(t *testing.T) {
+		const scalarSetSource = `syntax = "proto3";
+message ScalarSetResource {
+  option (gdproto.resource) = true;
+  string set = 1;
+  string set_2 = 2;
+  oneof choice {
+    int32 count = 3;
+  }
+}
+`
+		scalarFiles := generateFromSource(t, scalarSetSource, "set_scalar.proto")
+		scalarRendered := mustSource(t, *findFile(scalarFiles, "SetScalarScalarSetResource"))
+		assert.NotContains(t, scalarRendered, "var _set:")
+		assert.Contains(t, scalarRendered, `@export_storage var _set_3: String = ""`)
+		assert.Contains(t, scalarRendered, `@export_storage var _set_2: String = ""`)
+		assert.Contains(t, scalarRendered, "func set_set(value: String) -> void:\n\t_set_3 = value")
+		assert.Contains(t, scalarRendered, "func get_set() -> String:\n\treturn _set_3")
+		assert.Contains(t, scalarRendered, "func _set(property: StringName, value: Variant) -> bool:")
+		assert.Contains(t, scalarRendered, "&\"_set\":\n\t\t\tif value != null:\n\t\t\t\t_set_3 = value\n\t\t\treturn true")
+
+		const repeatedSetSource = `syntax = "proto3";
+message RepeatedSetResource {
+  option (gdproto.resource) = true;
+  repeated string set = 1;
+  oneof choice {
+    int32 count = 2;
+  }
+}
+`
+		repeatedFiles := generateFromSource(t, repeatedSetSource, "set_repeated.proto")
+		repeatedRendered := mustSource(t, *findFile(repeatedFiles, "SetRepeatedRepeatedSetResource"))
+		assert.NotContains(t, repeatedRendered, "var _set:")
+		assert.Contains(t, repeatedRendered, "@export_storage var _set_2: Array[String] = []")
+		assert.Contains(t, repeatedRendered, "&\"_set\":\n\t\t\tif value is Array:\n\t\t\t\t_set_2 = value\n\t\t\treturn true")
+
+		const mapSetSource = `syntax = "proto3";
+message MapSetResource {
+  option (gdproto.resource) = true;
+  map<string, int32> set = 1;
+  oneof choice {
+    int32 count = 2;
+  }
+}
+`
+		mapFiles := generateFromSource(t, mapSetSource, "set_map.proto")
+		mapRendered := mustSource(t, *findFile(mapFiles, "SetMapMapSetResource"))
+		assert.NotContains(t, mapRendered, "var _set:")
+		assert.Contains(t, mapRendered, "@export_storage var _set_2: Dictionary[String, int] = {}")
+		assert.Contains(t, mapRendered, "&\"_set\":\n\t\t\tif value is Dictionary:\n\t\t\t\t_set_2 = value\n\t\t\treturn true")
+	})
 }
 
 func TestOneofFailClosed(t *testing.T) {

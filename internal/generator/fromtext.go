@@ -179,7 +179,7 @@ func (g *generator) fromTextFieldCase(
 	b.WriteString("\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
 	b.WriteString("\n")
 
-	targetVar := "_" + f.Name
+	targetVar := g.fieldStorageVar(f)
 	if transition != nil {
 		targetVar = transition.storageVar
 	}
@@ -407,7 +407,7 @@ func (g *generator) fromTextRepeatedMessageBody(f *ast.Field) string {
 	b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = msg_instance.from_text(msg_text)\n")
 	b.WriteString("\t\t\t\tif parse_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:\n")
 	b.WriteString("\t\t\t\t\treturn parse_result\n")
-	b.WriteString("\t\t\t\t_" + f.Name + ".append(msg_instance)\n")
+	b.WriteString("\t\t\t\t" + g.fieldStorageVar(f) + ".append(msg_instance)\n")
 	return b.String()
 }
 
@@ -445,7 +445,7 @@ func (g *generator) fromTextMapCase(mf *ast.MapField) string {
 	b.WriteString("\t\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
 	b.WriteString("\n")
 	b.WriteString("\t\t\t\tif map_key != null and map_value != null:\n")
-	b.WriteString("\t\t\t\t\t_" + mf.Name + "[map_key] = map_value\n")
+	b.WriteString("\t\t\t\t\t" + g.mapStorageVar(mf) + "[map_key] = map_value\n")
 	b.WriteString("\n")
 	b.WriteString("\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
 	b.WriteString("\t\t\t\tif pos < text.length() and text[pos] == \"}\":\n")

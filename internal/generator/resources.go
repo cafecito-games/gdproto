@@ -158,6 +158,24 @@ func storageAnnotations(resource bool) []string {
 	return []string{"export_storage"}
 }
 
+func (g *generator) fieldStorageVar(field *ast.Field) string {
+	if allocated, ok := g.fieldStorageNames[field]; ok && allocated != "" {
+		return allocated
+	}
+	return "_" + field.Name
+}
+
+func (g *generator) mapStorageVar(mapField *ast.MapField) string {
+	if allocated, ok := g.mapStorageNames[mapField]; ok && allocated != "" {
+		return allocated
+	}
+	return "_" + mapField.Name
+}
+
+func requiresRelocatedSetBackingVar(message *ast.Message, resource bool, fieldName string) bool {
+	return resource && len(message.Oneofs) > 0 && fieldName == "set"
+}
+
 // reservedMessageMembers lists generated serialization methods and Godot
 // Object/Resource virtual methods that private oneof helpers must never reuse.
 var reservedMessageMembers = []string{
@@ -213,10 +231,14 @@ func (g *generator) fixedMessageDeclarationNamespace(
 		used[nestedEnum.Name] = true
 	}
 	for _, field := range message.Fields {
-		used["_"+field.Name] = true
+		if !requiresRelocatedSetBackingVar(message, resource, field.Name) {
+			used["_"+field.Name] = true
+		}
 	}
 	for _, mapField := range message.Maps {
-		used["_"+mapField.Name] = true
+		if !requiresRelocatedSetBackingVar(message, resource, mapField.Name) {
+			used["_"+mapField.Name] = true
+		}
 	}
 	for _, oneof := range message.Oneofs {
 		if oneof.Name != "" {
@@ -247,11 +269,15 @@ func (g *generator) messageDeclarationNamespace(
 ) map[string]bool {
 	used := g.fixedMessageDeclarationNamespace(message, resource, accessors)
 	for _, field := range message.Fields {
+		used[g.fieldStorageVar(field)] = true
 		if tracksScalarPresence(field) {
 			if presenceName := g.presenceVar(field); presenceName != "" {
 				used[presenceName] = true
 			}
 		}
+	}
+	for _, mapField := range message.Maps {
+		used[g.mapStorageVar(mapField)] = true
 	}
 	for _, oneof := range message.Oneofs {
 		if oneof.Name == "" {
@@ -335,6 +361,16 @@ func (g *generator) allocateMessageNames(
 		return candidate
 	}
 
+	for _, field := range message.Fields {
+		if requiresRelocatedSetBackingVar(message, resource, field.Name) {
+			g.fieldStorageNames[field] = claimSynthesizedName("_set")
+		}
+	}
+	for _, mapField := range message.Maps {
+		if requiresRelocatedSetBackingVar(message, resource, mapField.Name) {
+			g.mapStorageNames[mapField] = claimSynthesizedName("_set")
+		}
+	}
 	for _, field := range message.Fields {
 		if !tracksScalarPresence(field) {
 			continue

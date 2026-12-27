@@ -73,7 +73,7 @@ func (g *generator) generateToText(
 // toTextFieldBlock renders the section that emits a single regular field. The
 // guard, formatting expression, and value rendering vary by field type.
 func (g *generator) toTextFieldBlock(f *ast.Field) string {
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
 
 	if f.Repeated {
 		return g.toTextRepeatedField(f, fieldVar)
@@ -203,7 +203,7 @@ func (g *generator) toTextOneofBlock(
 // toTextMapBlock renders the for-loop that serializes a map field as a series
 // of `name { key: ..., value: ... }` entries.
 func (g *generator) toTextMapBlock(mf *ast.MapField) string {
-	fieldVar := "_" + mf.Name
+	fieldVar := g.mapStorageVar(mf)
 	var b strings.Builder
 	b.WriteString("# Map field " + mf.Name + "\n")
 	b.WriteString("for key: " + gdscriptScalarType(mf.KeyType) + " in " + fieldVar + ":\n")

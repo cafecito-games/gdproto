@@ -221,7 +221,7 @@ func (g *generator) fieldDeserialization(f *ast.Field, transition *oneofTransiti
 // transition is non-nil, the group's transition helper runs after validation
 // succeeds and before writing the decoded value into the group's storage slot.
 func (g *generator) singleFieldDeserialization(f *ast.Field, transition *oneofTransition) []gdast.Statement {
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
 	if transition != nil {
 		fieldVar = transition.storageVar
 	}
@@ -262,7 +262,7 @@ func (g *generator) singleFieldDeserialization(f *ast.Field, transition *oneofTr
 // fixed) types must accept either packed or unpacked encodings; string,
 // bytes, and message types are always length-delimited per element.
 func (g *generator) repeatedFieldDeserialization(f *ast.Field) []gdast.Statement {
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
 	switch f.FieldType {
 	case "string":
 		return repeatedStringAppend(fieldVar)
@@ -728,7 +728,7 @@ func (g *generator) mapFieldDeserialization(mf *ast.MapField) []gdast.Statement 
 			Body:      g.mapEntryLoopBody(mf),
 		},
 		gdast.EmptyLine{},
-		rawf("_%s[map_key] = map_value", mf.Name),
+		rawf("%s[map_key] = map_value", g.mapStorageVar(mf)),
 		rawf("offset += length"),
 	)
 	return stmts

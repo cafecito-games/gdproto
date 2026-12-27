@@ -41,7 +41,7 @@ func (g *generator) generateAccessors(
 // fieldAccessors emits the accessor functions for a regular (non-oneof) field.
 func (g *generator) fieldAccessors(f *ast.Field, resource bool, names accessorNames) []gdast.Node {
 	gdType := g.renderedFieldType(f)
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
 
 	if f.Repeated {
 		var add gdast.Function
@@ -211,7 +211,7 @@ func (g *generator) oneofFieldAccessors(
 func (g *generator) mapAccessors(mf *ast.MapField, names accessorNames) []gdast.Node {
 	keyType := gdscriptScalarType(mf.KeyType)
 	valueType := g.renderedMapValueType(mf)
-	fieldVar := "_" + mf.Name
+	fieldVar := g.mapStorageVar(mf)
 
 	add := gdast.Function{
 		Name: names.get("add_" + mf.Name),

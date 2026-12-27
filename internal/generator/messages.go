@@ -192,7 +192,7 @@ func (g *generator) generateFieldDeclarations(m *ast.Message, resource bool) []g
 		valueType := g.renderedMapValueType(mf)
 		out = append(out, gdast.VarDeclaration{
 			Annotations:  storageAnnotations(resource),
-			Name:         "_" + mf.Name,
+			Name:         g.mapStorageVar(mf),
 			TypeHint:     "Dictionary[" + keyType + ", " + valueType + "]",
 			InitialValue: gdast.Dictionary{},
 		})
@@ -204,11 +204,12 @@ func (g *generator) generateFieldDeclarations(m *ast.Message, resource bool) []g
 // fieldDeclaration produces a single `var _name: Type = default` declaration
 // for a regular field. Repeated fields use Array[Type] = [].
 func (g *generator) fieldDeclaration(f *ast.Field, resource bool) gdast.VarDeclaration {
+	storageName := g.fieldStorageVar(f)
 	if f.Repeated {
 		gdType := g.renderedFieldType(f)
 		return gdast.VarDeclaration{
 			Annotations:  storageAnnotations(resource),
-			Name:         "_" + f.Name,
+			Name:         storageName,
 			TypeHint:     "Array[" + gdType + "]",
 			InitialValue: gdast.Array{},
 		}
@@ -217,7 +218,7 @@ func (g *generator) fieldDeclaration(f *ast.Field, resource bool) gdast.VarDecla
 	def := g.fieldDefault(f)
 	return gdast.VarDeclaration{
 		Annotations:  storageAnnotations(resource),
-		Name:         "_" + f.Name,
+		Name:         storageName,
 		TypeHint:     gdType,
 		InitialValue: gdast.RawExpression{Code: def},
 	}
