@@ -143,6 +143,25 @@ func NewNameResolver(entries []FileEntry) (*NameResolver, error) {
 	for _, entry := range indexed {
 		byClass[entry.class] = append(byClass[entry.class], entry)
 	}
+	for _, reservedClass := range reservedRuntimeClassNames {
+		entries := byClass[reservedClass]
+		if len(entries) == 0 {
+			continue
+		}
+		ordered := append([]indexEntry(nil), entries...)
+		sort.Slice(ordered, func(i, j int) bool {
+			if ordered[i].filename != ordered[j].filename {
+				return ordered[i].filename < ordered[j].filename
+			}
+			return ordered[i].fqn < ordered[j].fqn
+		})
+		return nil, fmt.Errorf(
+			"class name collision with generated runtime class: class %q produced by %q (from %s); set option (gdproto.class_prefix) to disambiguate",
+			reservedClass,
+			ordered[0].fqn,
+			ordered[0].filename,
+		)
+	}
 	for class, entries := range byClass {
 		if len(entries) < 2 {
 			continue

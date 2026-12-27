@@ -106,7 +106,16 @@ func assertGameHeroGenerated(t *testing.T, dir string) {
 	if !strings.Contains(string(data), "class_name GameHero") {
 		t.Fatalf("missing class_name directive in GameHero.pb.gd. Content:\n%s", string(data))
 	}
-	if _, err := os.Stat(filepath.Join(dir, "proto_core_utils.gd")); err != nil {
-		t.Fatalf("missing proto_core_utils.gd: %v", err)
+	if !strings.Contains(string(data), "extends ProtoMessage") {
+		t.Fatalf("missing extends ProtoMessage in GameHero.pb.gd. Content:\n%s", string(data))
+	}
+	for _, runtimeFile := range []string{
+		"proto_core_utils.gd",
+		"proto_message.gd",
+		"proto_resource_message.gd",
+	} {
+		if _, err := os.Stat(filepath.Join(dir, runtimeFile)); err != nil {
+			t.Fatalf("missing %s: %v", runtimeFile, err)
+		}
 	}
 }

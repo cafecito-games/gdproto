@@ -194,13 +194,14 @@ func runCompile(
 		imports = append(imports, generator.FileEntry{File: imp.File, Filename: imp.Filename})
 	}
 
-	files, err := generator.GenerateWithOptions(file, sourceNameForCLI(inputPath), imports, options)
+	sourceName := sourceNameForCLI(inputPath)
+	files, err := generator.GenerateWithOptions(file, sourceName, imports, options)
 	if err != nil {
 		return err
 	}
 	generatorLog.Debug("generated", "scripts", len(files))
 
-	rendered := make([]renderedOutputFile, 0, len(files))
+	rendered := make([]renderedOutputFile, 0, len(files)+2)
 	for _, generatedFile := range files {
 		source, err := generatedFile.Source()
 		if err != nil {
@@ -210,6 +211,25 @@ func runCompile(
 			filename: generatedFile.Filename,
 			source:   source,
 		})
+	}
+	if generator.HasMessages(file) {
+		allEntries := make([]generator.FileEntry, 0, 1+len(imports))
+		allEntries = append(allEntries, generator.FileEntry{File: file, Filename: sourceName})
+		allEntries = append(allEntries, imports...)
+		baseClasses, err := generator.GenerateRuntimeBaseClasses(allEntries)
+		if err != nil {
+			return err
+		}
+		for _, baseClass := range baseClasses {
+			source, err := baseClass.Source()
+			if err != nil {
+				return err
+			}
+			rendered = append(rendered, renderedOutputFile{
+				filename: baseClass.Filename,
+				source:   source,
+			})
+		}
 	}
 
 	outDir := outputPath
@@ -232,8 +252,8 @@ func runCompile(
 		}
 		written += count
 	}
-	generatorLog.Debug("writing", "file", "proto_core_utils.gd")
-	count, err := writeWithSidecar(outDir, "proto_core_utils.gd", generator.GenerateProtoCoreUtilsRaw())
+	generatorLog.Debug("writing", "file", generator.ProtoCoreUtilsFilename)
+	count, err := writeWithSidecar(outDir, generator.ProtoCoreUtilsFilename, generator.GenerateProtoCoreUtilsRaw())
 	if err != nil {
 		return err
 	}

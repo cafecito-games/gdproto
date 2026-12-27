@@ -179,6 +179,10 @@ func TestRunWithExampleProto(t *testing.T) {
 		"ExamplePlayerStatus.pb.gd.uid",
 		"proto_core_utils.gd",
 		"proto_core_utils.gd.uid",
+		"proto_message.gd",
+		"proto_message.gd.uid",
+		"proto_resource_message.gd",
+		"proto_resource_message.gd.uid",
 	}
 	gotNames := responseFilenames(response)
 	if !equalStringSlices(gotNames, wantFilenames) {
@@ -270,8 +274,9 @@ message Uses { Outer.Inner inner = 1; }`,
 
 	response := runPluginRequest(t, request)
 	// Per-class output: NestedOuter.pb.gd, NestedOuterInner.pb.gd,
-	// NestedUses.pb.gd, plus proto_core_utils.gd, each with a .uid sidecar.
-	if got, want := len(response.File), 8; got != want {
+	// NestedUses.pb.gd, plus proto_core_utils.gd, proto_message.gd, and
+	// proto_resource_message.gd, each with a .uid sidecar.
+	if got, want := len(response.File), 12; got != want {
 		t.Fatalf("expected %d generated files, got %d (%v)", want, got, responseFilenames(response))
 	}
 	contents := map[string]string{}
@@ -307,7 +312,12 @@ message Uses { Shared shared = 1; }`,
 	response := runPluginRequest(t, request)
 	names := responseFilenames(response)
 
-	wantPresent := []string{"MainUses.pb.gd", "proto_core_utils.gd"}
+	wantPresent := []string{
+		"MainUses.pb.gd",
+		"proto_core_utils.gd",
+		"proto_message.gd",
+		"proto_resource_message.gd",
+	}
 	for _, name := range wantPresent {
 		found := false
 		for _, got := range names {
@@ -342,7 +352,13 @@ message Uses { Shared shared = 1; }`,
 	response := runPluginRequest(t, request)
 	names := responseFilenames(response)
 
-	for _, want := range []string{"MainUses.pb.gd", "SharedShared.pb.gd", "proto_core_utils.gd"} {
+	for _, want := range []string{
+		"MainUses.pb.gd",
+		"SharedShared.pb.gd",
+		"proto_core_utils.gd",
+		"proto_message.gd",
+		"proto_resource_message.gd",
+	} {
 		found := false
 		for _, got := range names {
 			if got == want {
@@ -527,7 +543,13 @@ func TestRunParameterEmitTextFormat(t *testing.T) {
 			}
 			continue
 		}
-		if name == "proto_core_utils.gd" || name == "SampleState.pb.gd" {
+		if name == "proto_core_utils.gd" ||
+			name == "proto_message.gd" ||
+			name == "proto_resource_message.gd" ||
+			name == "SampleState.pb.gd" {
+			if disabledByName[name] != defaultContent {
+				t.Errorf("%s changed when emit_text_format=false", name)
+			}
 			continue
 		}
 		disabledContent := disabledByName[name]
@@ -607,6 +629,43 @@ func TestRunEmitsNoPartialFilesOnMidRequestError(t *testing.T) {
 	if len(response.File) != 0 {
 		t.Errorf("expected zero partial files on failure, got %v", responseFilenames(response))
 	}
+}
+
+func TestRunOmitsRuntimeBaseClassesWhenNoMessagesAreGenerated(t *testing.T) {
+	t.Run("enum only proto emits enum wrapper and core utils without base classes", func(t *testing.T) {
+		request := buildRequestFromDescriptorSet(t, []string{"enums_only.proto"}, map[string]string{
+			"shared_msg.proto": `syntax = "proto3";
+message ImportedOnly {}`,
+			"enums_only.proto": `syntax = "proto3";
+import "shared_msg.proto";
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_ACTIVE = 1;
+}`,
+		})
+
+		response := runPluginRequest(t, request)
+		wantFilenames := []string{
+			"EnumsOnlyMode.pb.gd",
+			"EnumsOnlyMode.pb.gd.uid",
+			"proto_core_utils.gd",
+			"proto_core_utils.gd.uid",
+		}
+		if got := responseFilenames(response); !equalStringSlices(got, wantFilenames) {
+			t.Fatalf("emitted filenames mismatch:\n  got:  %v\n  want: %v", got, wantFilenames)
+		}
+	})
+
+	t.Run("empty proto emits no files", func(t *testing.T) {
+		request := buildRequestFromDescriptorSet(t, []string{"empty.proto"}, map[string]string{
+			"empty.proto": `syntax = "proto3";`,
+		})
+
+		response := runPluginRequest(t, request)
+		if len(response.File) != 0 {
+			t.Fatalf("expected no emitted files for empty proto, got %v", responseFilenames(response))
+		}
+	})
 }
 
 func equalStringSlices(a, b []string) bool {

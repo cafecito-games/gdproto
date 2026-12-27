@@ -10,6 +10,7 @@ import (
 	"github.com/cafecito-games/gdkit/project"
 	gdkituid "github.com/cafecito-games/gdkit/uid"
 
+	"github.com/cafecito-games/gdproto/internal/gdast"
 	"github.com/cafecito-games/gdproto/internal/generator"
 	"github.com/cafecito-games/gdproto/internal/lexer"
 	"github.com/cafecito-games/gdproto/internal/parser"
@@ -89,7 +90,22 @@ func writeCorpusProjectWithOptions(t *testing.T, fixture conformanceFixture, opt
 		}
 		writeCorpusFile(t, root, generated.Filename, content)
 	}
-	writeCorpusFile(t, root, "proto_core_utils.gd", generator.GenerateProtoCoreUtilsRaw())
+	if generator.HasMessages(file) {
+		baseClasses, err := generator.GenerateRuntimeBaseClasses([]generator.FileEntry{
+			{File: file, Filename: sourceName},
+		})
+		if err != nil {
+			t.Fatalf("generate runtime base classes for %s: %v", sourceName, err)
+		}
+		for _, baseClass := range baseClasses {
+			content, err := baseClass.Source()
+			if err != nil {
+				t.Fatalf("source for %s: %v", baseClass.Filename, err)
+			}
+			writeCorpusFile(t, root, baseClass.Filename, content)
+		}
+	}
+	writeCorpusFile(t, root, generator.ProtoCoreUtilsFilename, generator.GenerateProtoCoreUtilsRaw())
 	return root
 }
 
@@ -284,5 +300,133 @@ message Account {
 			t.Errorf("undocumented rule %s reported %d diagnostics; either the generator "+
 				"regressed or the documented limits need updating", rule, got)
 		}
+	}
+}
+
+func TestMangledRuntimeBaseClassesPassGdkitLintFormatAndUID(t *testing.T) {
+	const schema = `syntax = "proto3";
+message CollidingPacket {
+  int64 varint_value = 1;
+  int64 varint_value_2 = 2;
+  int32 varint_size = 3;
+  bool decode_varint = 4;
+}
+message StoredCollidingPacket {
+  option (gdproto.resource) = true;
+  int64 varint_value = 1;
+}
+`
+	specs := []generator.BaseClassMemberSpec{
+		{
+			PreferredName: "_varint_value",
+			Build: func(names generator.BaseClassNames) gdast.Node {
+				return gdast.VarDeclaration{
+					Name:         names.Resolve("_varint_value"),
+					TypeHint:     "int",
+					InitialValue: gdast.Lit(0),
+				}
+			},
+		},
+		{
+			PreferredName: "_varint_size",
+			Build: func(names generator.BaseClassNames) gdast.Node {
+				return gdast.VarDeclaration{
+					Name:         names.Resolve("_varint_size"),
+					TypeHint:     "int",
+					InitialValue: gdast.Lit(0),
+				}
+			},
+		},
+		{
+			PreferredName: "_decode_varint",
+			Build: func(names generator.BaseClassNames) gdast.Node {
+				return gdast.Function{
+					Name: names.Resolve("_decode_varint"),
+					Parameters: []gdast.Parameter{
+						{Name: "data", TypeHint: "PackedByteArray"},
+						{Name: "offset", TypeHint: "int"},
+					},
+					ReturnType: "bool",
+					Body: []gdast.Statement{
+						gdast.IfStatement{
+							Condition: gdast.Ge(gdast.V("offset"), gdast.Call(gdast.Attr(gdast.V("data"), "size"))),
+							Body:      []gdast.Statement{gdast.Ret(gdast.Lit(false))},
+						},
+						gdast.Assign(names.Resolve("_varint_value"), gdast.RawExpression{Code: "data[offset]"}),
+						gdast.Assign(names.Resolve("_varint_size"), gdast.Lit(1)),
+						gdast.Ret(gdast.Lit(true)),
+					},
+				}
+			},
+		},
+	}
+
+	tokens, err := lexer.Tokenize(schema, "colliding.proto")
+	if err != nil {
+		t.Fatalf("tokenize: %v", err)
+	}
+	file, err := parser.Parse(tokens, "colliding.proto")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	files, _, err := generator.GenerateWithBaseClassSpecs(
+		file,
+		"colliding.proto",
+		nil,
+		generator.DefaultOptions(),
+		specs,
+	)
+	if err != nil {
+		t.Fatalf("generate messages: %v", err)
+	}
+	baseClasses, err := generator.GenerateRuntimeBaseClassesWithSpecs(
+		[]generator.FileEntry{{File: file, Filename: "colliding.proto"}},
+		specs,
+	)
+	if err != nil {
+		t.Fatalf("generate base classes: %v", err)
+	}
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "project.godot"), []byte(""), 0o600); err != nil {
+		t.Fatalf("write project.godot: %v", err)
+	}
+	for _, generated := range append(files, baseClasses...) {
+		content, err := generated.Source()
+		if err != nil {
+			t.Fatalf("source for %s: %v", generated.Filename, err)
+		}
+		writeCorpusFile(t, root, generated.Filename, content)
+	}
+	writeCorpusFile(t, root, generator.ProtoCoreUtilsFilename, generator.GenerateProtoCoreUtilsRaw())
+
+	snapshot := loadGdkitSnapshot(t, root)
+
+	linter, err := lint.New(lint.DefaultConfig())
+	if err != nil {
+		t.Fatalf("new linter: %v", err)
+	}
+	for _, diagnostic := range linter.Lint(snapshot).Diagnostics {
+		t.Errorf("lint: %s:%d:%d: %s (%s)", diagnostic.Path,
+			diagnostic.Line, diagnostic.Column, diagnostic.Message, diagnostic.Rule)
+	}
+
+	formatter, err := gdkitformat.New(gdkitformat.DefaultConfig())
+	if err != nil {
+		t.Fatalf("new formatter: %v", err)
+	}
+	formatReport := formatter.Format(snapshot)
+	for _, diagnostic := range formatReport.Diagnostics {
+		t.Errorf("format diagnostic: %s:%d:%d: %s (%s)", diagnostic.Path,
+			diagnostic.Line, diagnostic.Column, diagnostic.Message, diagnostic.Rule)
+	}
+	for _, changed := range formatReport.Changed() {
+		t.Errorf("format changed: %s", changed.Path)
+	}
+
+	uidReport := gdkituid.Check(snapshot)
+	for _, diagnostic := range uidReport.Diagnostics {
+		t.Errorf("uid: %s: %s (%s)", diagnostic.Path, diagnostic.Message, diagnostic.Rule)
 	}
 }

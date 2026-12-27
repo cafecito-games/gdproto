@@ -32,6 +32,8 @@ func TestDerivedUIDDecodesWithGdkit(t *testing.T) {
 		"ExamplePlayer.pb.gd",
 		"ExampleGameState.pb.gd",
 		"proto_core_utils.gd",
+		"proto_message.gd",
+		"proto_resource_message.gd",
 	} {
 		text := generator.DeriveUID(filename)
 		id, valid := gdkituid.Decode(text)

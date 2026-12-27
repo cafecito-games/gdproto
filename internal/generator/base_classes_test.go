@@ -1,0 +1,707 @@
+package generator_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/gdproto/internal/ast"
+	"github.com/cafecito-games/gdproto/internal/gdast"
+	"github.com/cafecito-games/gdproto/internal/generator"
+	"github.com/cafecito-games/gdproto/internal/lexer"
+	"github.com/cafecito-games/gdproto/internal/parser"
+)
+
+func sampleVarintBaseClassSpecs() []generator.BaseClassMemberSpec {
+	return []generator.BaseClassMemberSpec{
+		{
+			PreferredName: "_varint_value",
+			Build: func(names generator.BaseClassNames) gdast.Node {
+				return gdast.VarDeclaration{
+					Name:         names.Resolve("_varint_value"),
+					TypeHint:     "int",
+					InitialValue: gdast.Lit(0),
+				}
+			},
+		},
+		{
+			PreferredName: "_varint_size",
+			Build: func(names generator.BaseClassNames) gdast.Node {
+				return gdast.VarDeclaration{
+					Name:         names.Resolve("_varint_size"),
+					TypeHint:     "int",
+					InitialValue: gdast.Lit(0),
+				}
+			},
+		},
+		{
+			PreferredName: "_decode_varint",
+			Build: func(names generator.BaseClassNames) gdast.Node {
+				return gdast.Function{
+					Name: names.Resolve("_decode_varint"),
+					Parameters: []gdast.Parameter{
+						{Name: "data", TypeHint: "PackedByteArray"},
+						{Name: "offset", TypeHint: "int"},
+					},
+					ReturnType: "bool",
+					Body: []gdast.Statement{
+						gdast.IfStatement{
+							Condition: gdast.Ge(gdast.V("offset"), gdast.Call(gdast.Attr(gdast.V("data"), "size"))),
+							Body:      []gdast.Statement{gdast.Ret(gdast.Lit(false))},
+						},
+						gdast.Assign(names.Resolve("_varint_value"), gdast.RawExpression{Code: "data[offset]"}),
+						gdast.Assign(names.Resolve("_varint_size"), gdast.Lit(1)),
+						gdast.Ret(gdast.Lit(true)),
+					},
+				}
+			},
+		},
+	}
+}
+
+func mustParseProtoFile(t *testing.T, source, filename string) *ast.ProtoFile {
+	t.Helper()
+	tokens, err := lexer.Tokenize(source, filename)
+	require.NoError(t, err)
+	file, err := parser.Parse(tokens, filename)
+	require.NoError(t, err)
+	return file
+}
+
+func TestHasMessages(t *testing.T) {
+	emptyFile := mustParseProtoFile(t, `syntax = "proto3";`, "empty.proto")
+	enumOnlyFile := mustParseProtoFile(t, `syntax = "proto3";
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+}`, "enum_only.proto")
+	messageFile := mustParseProtoFile(t, `syntax = "proto3";
+message Ping {}`, "ping.proto")
+
+	assert.False(t, generator.HasMessages())
+	assert.False(t, generator.HasMessages(nil))
+	assert.False(t, generator.HasMessages(emptyFile, enumOnlyFile))
+	assert.True(t, generator.HasMessages(emptyFile, enumOnlyFile, messageFile))
+}
+
+func TestGenerateRuntimeBaseClassesDefaultEmpty(t *testing.T) {
+	file := mustParseProtoFile(t, `syntax = "proto3";
+message Sample {
+  int64 varint_value = 1;
+  int32 varint_size = 2;
+  bool decode_varint = 3;
+}`, "sample.proto")
+	entries := []generator.FileEntry{{File: file, Filename: "sample.proto"}}
+
+	baseClasses, err := generator.GenerateRuntimeBaseClasses(entries)
+	require.NoError(t, err)
+	require.Len(t, baseClasses, 2)
+
+	baseClassesAgain, err := generator.GenerateRuntimeBaseClasses(entries)
+	require.NoError(t, err)
+	require.Len(t, baseClassesAgain, 2)
+
+	protoMessage := baseClasses[0]
+	assert.Equal(t, generator.ProtoMessageFilename, protoMessage.Filename)
+	assert.Equal(t, generator.ProtoMessageClassName, protoMessage.ClassName)
+	require.NotNil(t, protoMessage.Class)
+	protoMessageSource := mustSource(t, protoMessage)
+	assert.Equal(t, protoMessageSource, mustSource(t, baseClassesAgain[0]))
+	assert.Contains(t, protoMessageSource, "class_name ProtoMessage\n")
+	assert.Contains(t, protoMessageSource, "extends RefCounted\n")
+	assert.NotContains(t, protoMessageSource, "var ")
+	assert.NotContains(t, protoMessageSource, "func ")
+
+	protoResourceMessage := baseClasses[1]
+	assert.Equal(t, generator.ProtoResourceMessageFilename, protoResourceMessage.Filename)
+	assert.Equal(t, generator.ProtoResourceMessageClassName, protoResourceMessage.ClassName)
+	require.NotNil(t, protoResourceMessage.Class)
+	protoResourceSource := mustSource(t, protoResourceMessage)
+	assert.Equal(t, protoResourceSource, mustSource(t, baseClassesAgain[1]))
+	assert.Contains(t, protoResourceSource, "class_name ProtoResourceMessage\n")
+	assert.Contains(t, protoResourceSource, "extends Resource\n")
+	assert.NotContains(t, protoResourceSource, "var ")
+	assert.NotContains(t, protoResourceSource, "func ")
+}
+
+func TestGeneratedMessageInheritanceAcrossKindsAndNesting(t *testing.T) {
+	const schema = `syntax = "proto3";
+
+enum TopMode {
+  TOP_MODE_UNSPECIFIED = 0;
+  TOP_MODE_ON = 1;
+}
+
+message EmptyPlain {}
+
+message EmptyStored {
+  option (gdproto.resource) = true;
+}
+
+message PlainParent {
+  message StoredChild {
+    option (gdproto.resource) = true;
+    int32 score = 1;
+  }
+
+  StoredChild child = 1;
+  optional int32 count = 2;
+  oneof payload {
+    string label = 3;
+    int32 code = 4;
+  }
+}
+
+message StoredParent {
+  option (gdproto.resource) = true;
+
+  message PlainChild {
+    string tag = 1;
+  }
+
+  PlainChild child = 1;
+  string name = 2;
+}
+`
+	files := generateFromSource(t, schema, "hierarchy.proto")
+
+	topEnum := findFile(files, "HierarchyTopMode")
+	require.NotNil(t, topEnum)
+	assert.Contains(t, mustSource(t, *topEnum), "extends RefCounted\n")
+
+	emptyPlain := findFile(files, "HierarchyEmptyPlain")
+	require.NotNil(t, emptyPlain)
+	emptyPlainSource := mustSource(t, *emptyPlain)
+	assert.Contains(t, emptyPlainSource, "extends ProtoMessage\n")
+	assert.Contains(t, emptyPlainSource, "func to_bytes() -> PackedByteArray:\n")
+	assert.Contains(t, emptyPlainSource, "func from_bytes(_data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:\n")
+	assert.Contains(t, emptyPlainSource, "func to_text(_indent_level: int = 0) -> String:\n")
+	assert.Contains(t, emptyPlainSource, "func from_text(_text: String) -> ProtoCoreUtils.ProtobufError:\n")
+	assert.Contains(t, emptyPlainSource, "func _to_string() -> String:\n")
+
+	emptyStored := findFile(files, "HierarchyEmptyStored")
+	require.NotNil(t, emptyStored)
+	emptyStoredSource := mustSource(t, *emptyStored)
+	assert.Contains(t, emptyStoredSource, "extends ProtoResourceMessage\n")
+	assert.Contains(t, emptyStoredSource, "func to_bytes() -> PackedByteArray:\n")
+	assert.Contains(t, emptyStoredSource, "func from_bytes(_data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:\n")
+
+	plainParent := findFile(files, "HierarchyPlainParent")
+	require.NotNil(t, plainParent)
+	plainParentSource := mustSource(t, *plainParent)
+	assert.Contains(t, plainParentSource, "extends ProtoMessage\n")
+	assert.Contains(t, plainParentSource, "func new_child() -> HierarchyPlainParentStoredChild:\n")
+	assert.Contains(t, plainParentSource, "func get_child() -> HierarchyPlainParentStoredChild:\n")
+	assert.Contains(t, plainParentSource, "func has_count() -> bool:\n")
+	assert.Contains(t, plainParentSource, "func clear_count() -> void:\n")
+	assert.Contains(t, plainParentSource, "func get_payload_case() -> PayloadOneOf:\n")
+
+	storedChild := findFile(files, "HierarchyPlainParentStoredChild")
+	require.NotNil(t, storedChild)
+	storedChildSource := mustSource(t, *storedChild)
+	assert.Contains(t, storedChildSource, "extends ProtoResourceMessage\n")
+	assert.Contains(t, storedChildSource, "@export_storage var _score: int = 0\n")
+
+	storedParent := findFile(files, "HierarchyStoredParent")
+	require.NotNil(t, storedParent)
+	storedParentSource := mustSource(t, *storedParent)
+	assert.Contains(t, storedParentSource, "extends ProtoResourceMessage\n")
+	assert.Contains(t, storedParentSource, "@export_storage var _child: HierarchyStoredParentPlainChild = null\n")
+	assert.Contains(t, storedParentSource, "func set_name_pb(value: String) -> void:\n")
+	assert.Contains(t, storedParentSource, "func get_name_pb() -> String:\n")
+
+	plainChild := findFile(files, "HierarchyStoredParentPlainChild")
+	require.NotNil(t, plainChild)
+	plainChildSource := mustSource(t, *plainChild)
+	assert.Contains(t, plainChildSource, "extends ProtoMessage\n")
+	assert.NotContains(t, plainChildSource, "@export_storage")
+}
+
+func TestBaseClassNamespaceAllocationAndMangling(t *testing.T) {
+	t.Run("non-colliding schema preserves preferred base class names", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
+message Packet {
+  int32 id = 1;
+  string payload = 2;
+}`, "packet.proto")
+		entries := []generator.FileEntry{{File: file, Filename: "packet.proto"}}
+		specs := sampleVarintBaseClassSpecs()
+
+		names, err := generator.AllocateBaseClassNamesWithSpecs(entries, specs)
+		require.NoError(t, err)
+		assert.Equal(t, "_varint_value", names.Resolve("_varint_value"))
+		assert.Equal(t, "_varint_size", names.Resolve("_varint_size"))
+		assert.Equal(t, "_decode_varint", names.Resolve("_decode_varint"))
+
+		baseClasses, err := generator.GenerateRuntimeBaseClassesWithSpecs(entries, specs)
+		require.NoError(t, err)
+		for _, baseClass := range baseClasses {
+			source := mustSource(t, baseClass)
+			assert.Contains(t, source, "var _varint_value: int = 0\n")
+			assert.Contains(t, source, "var _varint_size: int = 0\n")
+			assert.Contains(t, source, "func _decode_varint(data: PackedByteArray, offset: int) -> bool:\n")
+			assert.NotContains(t, source, "@export_storage")
+		}
+	})
+
+	t.Run("colliding message fields mangle base class names without altering message API", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
+message Hostile {
+  int64 varint_value = 1;
+  int64 varint_value_2 = 2;
+  int32 varint_size = 3;
+  bool decode_varint = 4;
+}`, "hostile.proto")
+		entries := []generator.FileEntry{{File: file, Filename: "hostile.proto"}}
+		specs := sampleVarintBaseClassSpecs()
+
+		files, names, err := generator.GenerateWithBaseClassSpecs(
+			file,
+			"hostile.proto",
+			nil,
+			generator.DefaultOptions(),
+			specs,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "_varint_value_3", names.Resolve("_varint_value"))
+		assert.Equal(t, "_varint_size_2", names.Resolve("_varint_size"))
+		assert.Equal(t, "_decode_varint_2", names.Resolve("_decode_varint"))
+
+		hostile := findFile(files, "HostileHostile")
+		require.NotNil(t, hostile)
+		hostileSource := mustSource(t, *hostile)
+		for _, want := range []string{
+			"extends ProtoMessage\n",
+			"var _varint_value: int = 0\n",
+			"var _varint_value_2: int = 0\n",
+			"var _varint_size: int = 0\n",
+			"var _decode_varint: bool = false\n",
+			"func set_varint_value(value: int) -> void:\n",
+			"func get_varint_value() -> int:\n",
+			"func set_varint_size(value: int) -> void:\n",
+			"func get_varint_size() -> int:\n",
+			"func set_decode_varint(value: bool) -> void:\n",
+			"func get_decode_varint() -> bool:\n",
+		} {
+			assert.Contains(t, hostileSource, want)
+		}
+
+		baseClasses, err := generator.GenerateRuntimeBaseClassesWithSpecs(entries, specs)
+		require.NoError(t, err)
+		for _, baseClass := range baseClasses {
+			baseSource := mustSource(t, baseClass)
+			assert.Contains(t, baseSource, "var _varint_value_3: int = 0\n")
+			assert.Contains(t, baseSource, "var _varint_size_2: int = 0\n")
+			assert.Contains(t, baseSource, "func _decode_varint_2(data: PackedByteArray, offset: int) -> bool:\n")
+			assert.Contains(t, baseSource, "\t_varint_value_3 = data[offset]\n")
+			assert.Contains(t, baseSource, "\t_varint_size_2 = 1\n")
+			assert.NotContains(t, baseSource, "var _varint_value:")
+			assert.NotContains(t, baseSource, "var _varint_size:")
+			assert.NotContains(t, baseSource, "func _decode_varint(")
+		}
+	})
+
+	t.Run("reserves sibling preferred base class names before choosing suffixes", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
+message Collide {
+  int32 scratch = 1;
+}`, "collide.proto")
+		specs := []generator.BaseClassMemberSpec{
+			{PreferredName: "_scratch"},
+			{PreferredName: "_scratch_2"},
+		}
+		names, err := generator.AllocateBaseClassNamesWithSpecs(
+			[]generator.FileEntry{{File: file, Filename: "collide.proto"}},
+			specs,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "_scratch_3", names.Resolve("_scratch"))
+		assert.Equal(t, "_scratch_2", names.Resolve("_scratch_2"))
+	})
+
+	t.Run("detects collisions across nested imported optional oneof enum and native namespaces", func(t *testing.T) {
+		importedFile := mustParseProtoFile(t, `syntax = "proto3";
+package shared;
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_FAST = 1;
+}
+
+message Outer {
+  message DeepNested {
+    optional int32 token = 1;
+    map<string, int32> weights = 2;
+    Mode mode = 3;
+    oneof route {
+      string direct = 4;
+    }
+  }
+}`, "shared.proto")
+
+		mainFile := mustParseProtoFile(t, `syntax = "proto3";
+package app;
+import "shared.proto";
+
+message Stored {
+  option (gdproto.resource) = true;
+  string name = 1;
+  shared.Outer.DeepNested nested = 2;
+  string set = 3;
+  oneof local_route {
+    string legacy_arm = 4;
+  }
+}`, "app.proto")
+
+		specs := []generator.BaseClassMemberSpec{
+			{PreferredName: "_has_token"},
+			{PreferredName: "_weights"},
+			{PreferredName: "_oneof_route"},
+			{PreferredName: "_route_storage"},
+			{PreferredName: "_select_route"},
+			{PreferredName: "_legacy_oneof"},
+			{PreferredName: "_set_oneof_local_route"},
+			{PreferredName: "_store_legacy_local_route"},
+			{PreferredName: "_clear_legacy_local_route"},
+			{PreferredName: "_legacy_arm"},
+			{PreferredName: "_set_2"},
+			{PreferredName: "_get_enum_name_mode"},
+			{PreferredName: "set_name_pb"},
+			{PreferredName: "get_class"},
+			{PreferredName: "resource_path"},
+			{PreferredName: "from_bytes"},
+			{PreferredName: "offset"},
+			{PreferredName: "arm_value"},
+		}
+
+		forwardEntries := []generator.FileEntry{
+			{File: mainFile, Filename: "app.proto"},
+			{File: importedFile, Filename: "shared.proto"},
+		}
+		reverseEntries := []generator.FileEntry{
+			{File: importedFile, Filename: "shared.proto"},
+			{File: mainFile, Filename: "app.proto"},
+		}
+
+		forwardNames, err := generator.AllocateBaseClassNamesWithSpecs(forwardEntries, specs)
+		require.NoError(t, err)
+		reverseNames, err := generator.AllocateBaseClassNamesWithSpecs(reverseEntries, specs)
+		require.NoError(t, err)
+
+		for _, spec := range specs {
+			resolved := forwardNames.Resolve(spec.PreferredName)
+			assert.Equal(t, spec.PreferredName+"_2", resolved, "expected %s to mangle", spec.PreferredName)
+			assert.Equal(t, resolved, reverseNames.Resolve(spec.PreferredName), "allocation must not depend on file entry order")
+		}
+
+		_, disabledNames, err := generator.GenerateWithBaseClassSpecs(
+			mainFile,
+			"app.proto",
+			[]generator.FileEntry{{File: importedFile, Filename: "shared.proto"}},
+			generator.Options{EmitTextFormat: false},
+			specs,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "_get_enum_name_mode_2", disabledNames.Resolve("_get_enum_name_mode"),
+			"enum helper reservation must remain invariant when emit_text_format=false")
+	})
+
+	t.Run("generated method locals avoid allocated base class members", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
+message BytesCarrier {
+  enum text_value {
+    TEXT_VALUE_UNSPECIFIED = 0;
+  }
+  bytes payload = 1;
+}`, "carrier.proto")
+
+		// text_value is reserved as a generated method local, so the base class
+		// spec receives text_value_2; BytesCarrier's own from_text local must
+		// then skip both text_value (its nested enum) and text_value_2 (the
+		// base class member) and choose text_value_3.
+		specs := []generator.BaseClassMemberSpec{
+			{
+				PreferredName: "text_value",
+				Build: func(names generator.BaseClassNames) gdast.Node {
+					return gdast.VarDeclaration{
+						Name:         names.Resolve("text_value"),
+						TypeHint:     "int",
+						InitialValue: gdast.Lit(0),
+					}
+				},
+			},
+		}
+
+		files, names, err := generator.GenerateWithBaseClassSpecs(
+			file,
+			"carrier.proto",
+			nil,
+			generator.DefaultOptions(),
+			specs,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "text_value_2", names.Resolve("text_value"))
+
+		carrier := findFile(files, "CarrierBytesCarrier")
+		require.NotNil(t, carrier)
+		source := mustSource(t, *carrier)
+		assert.Contains(t, source, "var text_value_3: String = str_result[\"value\"]")
+		assert.NotContains(t, source, "var text_value_2: String")
+	})
+}
+
+func TestBaseClassSpecAndRuntimeClassNameValidation(t *testing.T) {
+	t.Run("empty preferred name fails closed", func(t *testing.T) {
+		_, err := generator.AllocateBaseClassNamesWithSpecs(nil, []generator.BaseClassMemberSpec{
+			{PreferredName: ""},
+		})
+		require.ErrorContains(t, err, "empty preferred name")
+	})
+
+	t.Run("duplicate preferred name fails closed", func(t *testing.T) {
+		_, err := generator.AllocateBaseClassNamesWithSpecs(nil, []generator.BaseClassMemberSpec{
+			{PreferredName: "_varint_value"},
+			{PreferredName: "_varint_value"},
+		})
+		require.ErrorContains(t, err, `duplicate base class member spec "_varint_value"`)
+	})
+
+	t.Run("generated class colliding with runtime base class fails closed", func(t *testing.T) {
+		for _, testCase := range []struct {
+			messageName string
+			wantClass   string
+		}{
+			{messageName: "Message", wantClass: "ProtoMessage"},
+			{messageName: "ResourceMessage", wantClass: "ProtoResourceMessage"},
+			{messageName: "CoreUtils", wantClass: "ProtoCoreUtils"},
+		} {
+			t.Run(testCase.wantClass, func(t *testing.T) {
+				file := &ast.ProtoFile{
+					Syntax:   "proto3",
+					Messages: []*ast.Message{{Name: testCase.messageName}},
+				}
+				_, err := generator.Generate(file, "proto.proto", nil)
+				require.Error(t, err)
+				assert.True(t, strings.Contains(err.Error(), testCase.wantClass), err.Error())
+				assert.Contains(t, err.Error(), "set option (gdproto.class_prefix)")
+			})
+		}
+	})
+}
+
+func TestMangledRuntimeBaseClassesPassGodotStrictCompileAndPersistence(t *testing.T) {
+	godotBinary, err := exec.LookPath("godot")
+	if err != nil {
+		t.Skip("godot not on PATH")
+	}
+
+	const schema = `syntax = "proto3";
+message HostilePlain {
+  int64 varint_value = 1;
+  int64 varint_value_2 = 2;
+  int32 varint_size = 3;
+  bool decode_varint = 4;
+}
+message HostileStored {
+  option (gdproto.resource) = true;
+  int64 varint_value = 1;
+  int32 varint_size = 2;
+  bool decode_varint = 3;
+  oneof choice {
+    int32 count = 4;
+    string label = 5;
+  }
+}
+message HostileLegacyOneofStored {
+  option (gdproto.resource) = true;
+  oneof choice {
+    string varint_value = 1;
+    int32 count = 2;
+  }
+}
+`
+	file := mustParseProtoFile(t, schema, "hostile.proto")
+	entries := []generator.FileEntry{{File: file, Filename: "hostile.proto"}}
+	specs := sampleVarintBaseClassSpecs()
+
+	files, names, err := generator.GenerateWithBaseClassSpecs(
+		file,
+		"hostile.proto",
+		nil,
+		generator.DefaultOptions(),
+		specs,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "_varint_value_3", names.Resolve("_varint_value"))
+	require.Equal(t, "_varint_size_2", names.Resolve("_varint_size"))
+	require.Equal(t, "_decode_varint_2", names.Resolve("_decode_varint"))
+
+	baseClasses, err := generator.GenerateRuntimeBaseClassesWithSpecs(entries, specs)
+	require.NoError(t, err)
+
+	projectDir := t.TempDir()
+	generatedDir := filepath.Join(projectDir, "generated")
+	require.NoError(t, os.MkdirAll(generatedDir, 0o750))
+
+	const strictProjectGodot = `; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="gdproto-mangled-base-check"
+config/features=PackedStringArray("4.6")
+
+[debug]
+
+gdscript/warnings/enable=true
+gdscript/warnings/treat_warnings_as_errors=true
+gdscript/warnings/untyped_declaration=2
+gdscript/warnings/inferred_declaration=2
+gdscript/warnings/unsafe_property_access=2
+gdscript/warnings/unsafe_method_access=2
+gdscript/warnings/unsafe_call_argument=2
+gdscript/warnings/unsafe_cast=2
+gdscript/warnings/unsafe_void_return=2
+`
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "project.godot"), []byte(strictProjectGodot), 0o600))
+
+	for _, generated := range append(files, baseClasses...) {
+		content := mustSource(t, generated)
+		require.NoError(t, os.WriteFile(filepath.Join(generatedDir, generated.Filename), []byte(content), 0o600))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(generatedDir, generator.SidecarFilename(generated.Filename)),
+			[]byte(generator.SidecarSource(generated.Filename)),
+			0o600,
+		))
+	}
+	require.NoError(t, os.WriteFile(
+		filepath.Join(generatedDir, generator.ProtoCoreUtilsFilename),
+		[]byte(generator.GenerateProtoCoreUtilsRaw()),
+		0o600,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(generatedDir, generator.SidecarFilename(generator.ProtoCoreUtilsFilename)),
+		[]byte(generator.SidecarSource(generator.ProtoCoreUtilsFilename)),
+		0o600,
+	))
+
+	strictCheckBytes, err := os.ReadFile("../../tests/godot/fixtures/strict_compile_check.gd")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "strict_compile_check.gd"), strictCheckBytes, 0o600))
+
+	const runtimeCheckScript = `extends SceneTree
+
+
+func _init() -> void:
+	var plain: HostileHostilePlain = HostileHostilePlain.new()
+	if not (plain is ProtoMessage) or not (plain is RefCounted):
+		push_error("unexpected plain hierarchy")
+		quit(1)
+		return
+	plain.set_varint_value(1234)
+	plain.set_varint_value_2(5678)
+	plain.set_varint_size(9)
+	plain.set_decode_varint(true)
+	if not plain._decode_varint_2(PackedByteArray([42]), 0):
+		push_error("base helper failed")
+		quit(1)
+		return
+	if plain._varint_value_3 != 42 or plain._varint_size_2 != 1:
+		push_error("mangled base scratch state mismatch")
+		quit(1)
+		return
+	if plain.get_varint_value() != 1234 or plain.get_varint_size() != 9 or not plain.get_decode_varint():
+		push_error("message field state clobbered by base helper")
+		quit(1)
+		return
+
+	var stored: HostileHostileStored = HostileHostileStored.new()
+	if not (stored is ProtoResourceMessage) or not (stored is Resource):
+		push_error("unexpected resource hierarchy")
+		quit(1)
+		return
+	stored.set_varint_value(777)
+	stored.set_varint_size(3)
+	stored.set_decode_varint(true)
+	stored.set_count(0)
+	if not stored._decode_varint_2(PackedByteArray([99]), 0):
+		push_error("resource base helper failed")
+		quit(1)
+		return
+
+	var save_path: String = "res://saved_hostile.tres"
+	if ResourceSaver.save(stored, save_path) != OK:
+		push_error("ResourceSaver.save failed")
+		quit(1)
+		return
+	var saved_tres: String = FileAccess.get_file_as_string(save_path)
+	if saved_tres.contains("_varint_value_3") or saved_tres.contains("_varint_size_2"):
+		push_error("transient base scratch state leaked into .tres")
+		quit(1)
+		return
+	var loaded: HostileHostileStored = ResourceLoader.load(
+		save_path,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as HostileHostileStored
+	if loaded == null or loaded.get_varint_value() != 777 or not loaded.has_count() or loaded.get_count() != 0:
+		push_error("loaded resource state mismatch")
+		quit(1)
+		return
+
+	var legacy_source: HostileHostileLegacyOneofStored = HostileHostileLegacyOneofStored.new()
+	legacy_source.set_varint_value("legacy-arm")
+	var legacy_path: String = "res://saved_legacy_hostile.tres"
+	if ResourceSaver.save(legacy_source, legacy_path) != OK:
+		push_error("ResourceSaver.save legacy_source failed")
+		quit(1)
+		return
+	var legacy_tres: String = FileAccess.get_file_as_string(legacy_path).replace(
+		"_choice_storage = \"legacy-arm\"",
+		"_varint_value = \"legacy-arm\"",
+	)
+	var writer: FileAccess = FileAccess.open(legacy_path, FileAccess.WRITE)
+	if writer == null:
+		push_error("FileAccess.open legacy_path failed")
+		quit(1)
+		return
+	writer.store_string(legacy_tres)
+	writer.close()
+	var loaded_legacy: HostileHostileLegacyOneofStored = ResourceLoader.load(
+		legacy_path,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as HostileHostileLegacyOneofStored
+	if loaded_legacy == null or loaded_legacy.get_varint_value() != "legacy-arm":
+		push_error("legacy oneof arm colliding with base state failed to restore")
+		quit(1)
+		return
+
+	print("MANGLED_BASE_RUNTIME_OK")
+	quit(0)
+`
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "runtime_check.gd"), []byte(runtimeCheckScript), 0o600))
+
+	importOutput, err := exec.Command(godotBinary, "--headless", "--path", projectDir, "--import").CombinedOutput()
+	require.NoError(t, err, "godot --import failed:\n%s", string(importOutput))
+
+	strictOutput, err := exec.Command(godotBinary, "--headless", "--path", projectDir, "-s", "res://strict_compile_check.gd").CombinedOutput()
+	require.NoError(t, err, "strict_compile_check failed:\n%s", string(strictOutput))
+	strictLog := string(strictOutput)
+	assert.NotContains(t, strictLog, "SCRIPT ERROR:")
+	assert.NotContains(t, strictLog, "SCRIPT WARNING:")
+	assert.NotContains(t, strictLog, "Parse Error:")
+	assert.NotContains(t, strictLog, "Compile Error:")
+	assert.Contains(t, strictLog, "STRICT_COMPILE_OK count=6")
+
+	runtimeOutput, err := exec.Command(godotBinary, "--headless", "--path", projectDir, "-s", "res://runtime_check.gd").CombinedOutput()
+	require.NoError(t, err, "runtime_check failed:\n%s", string(runtimeOutput))
+	runtimeLog := string(runtimeOutput)
+	assert.NotContains(t, runtimeLog, "SCRIPT ERROR:")
+	assert.NotContains(t, runtimeLog, "SCRIPT WARNING:")
+	assert.Contains(t, runtimeLog, "MANGLED_BASE_RUNTIME_OK")
+}

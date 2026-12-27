@@ -32,6 +32,9 @@ func (g *generator) allocateFromTextBytesLocals(
 	for _, nativeMethod := range sortedNativeMethods() {
 		used[nativeMethod] = true
 	}
+	for _, baseMember := range g.baseClassNames.allocatedIdentifiers() {
+		used[baseMember] = true
+	}
 	for _, localName := range fromTextEnclosingLocals {
 		used[localName] = true
 	}

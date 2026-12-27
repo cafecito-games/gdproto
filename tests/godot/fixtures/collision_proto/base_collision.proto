@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package collision;
+
+import "gdproto/options.proto";
+
+message PlainColliding {
+  int64 varint_value = 1;
+  int64 varint_value_2 = 2;
+  int32 varint_size = 3;
+  bool decode_varint = 4;
+  optional int32 scratch = 5;
+}
+
+message StoredColliding {
+  option (gdproto.resource) = true;
+
+  int64 varint_value = 1;
+  int32 varint_size = 2;
+  bool decode_varint = 3;
+
+  oneof choice {
+    int32 count = 4;
+    string label = 5;
+  }
+}

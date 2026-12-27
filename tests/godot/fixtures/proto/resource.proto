@@ -85,3 +85,33 @@ message ResourceWithMapSetField {
     int32 count = 2;
   }
 }
+
+message EmptyPlainMessage {}
+
+message EmptyResourceMessage {
+  option (gdproto.resource) = true;
+}
+
+message PlainParentWithNestedResource {
+  message NestedResource {
+    option (gdproto.resource) = true;
+
+    string label = 1;
+    optional int32 rank = 2;
+  }
+
+  NestedResource child = 1;
+  int32 parent_id = 2;
+}
+
+message ResourceParentWithNestedPlain {
+  option (gdproto.resource) = true;
+
+  message NestedPlain {
+    string note = 1;
+    int32 step = 2;
+  }
+
+  NestedPlain child = 1;
+  string title = 2;
+}

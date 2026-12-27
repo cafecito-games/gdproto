@@ -56,22 +56,62 @@ func GenerateWithOptions(
 	imports []FileEntry,
 	options Options,
 ) ([]GeneratedFile, error) {
+	files, _, err := GenerateWithBaseClassSpecs(file, sourceName, imports, options, defaultBaseClassMemberSpecs)
+	return files, err
+}
+
+// GenerateWithBaseClassSpecs behaves like GenerateWithOptions while resolving
+// the supplied base-class member specifications against the complete schema
+// declaration namespace and returning the resolved BaseClassNames table.
+func GenerateWithBaseClassSpecs(
+	file *ast.ProtoFile,
+	sourceName string,
+	imports []FileEntry,
+	options Options,
+	baseClassSpecs []BaseClassMemberSpec,
+) ([]GeneratedFile, BaseClassNames, error) {
 	prefix, err := ResolvePrefix(file, sourceName)
 	if err != nil {
-		return nil, err
+		return nil, BaseClassNames{}, err
 	}
 	entries := make([]FileEntry, 0, 1+len(imports))
 	entries = append(entries, FileEntry{File: file, Filename: sourceName})
 	entries = append(entries, imports...)
 	resolver, err := NewNameResolver(entries)
 	if err != nil {
-		return nil, err
+		return nil, BaseClassNames{}, err
 	}
-	g := &generator{
+	baseClassNames, err := AllocateBaseClassNamesWithSpecs(entries, baseClassSpecs)
+	if err != nil {
+		return nil, BaseClassNames{}, err
+	}
+	g := newGenerator(file, sourceName, prefix, options, baseClassNames, resolver, entries)
+	g.resolveFieldTypes()
+	if g.firstErr != nil {
+		return nil, BaseClassNames{}, g.firstErr
+	}
+	files, err := g.generate()
+	if err != nil {
+		return nil, BaseClassNames{}, err
+	}
+	return files, baseClassNames, nil
+}
+
+func newGenerator(
+	file *ast.ProtoFile,
+	sourceName string,
+	prefix string,
+	options Options,
+	baseClassNames BaseClassNames,
+	resolver *NameResolver,
+	entries []FileEntry,
+) *generator {
+	return &generator{
 		file:                  file,
 		sourceName:            sourceName,
 		prefix:                prefix,
 		options:               options,
+		baseClassNames:        baseClassNames,
 		resolver:              resolver,
 		declarations:          newDeclarationIndex(entries),
 		fieldResolutions:      map[*ast.Field]typeResolution{},
@@ -87,11 +127,6 @@ func GenerateWithOptions(
 		oneofLegacyStoreNames: map[*ast.Oneof]string{},
 		oneofLegacyClearNames: map[*ast.Oneof]string{},
 	}
-	g.resolveFieldTypes()
-	if g.firstErr != nil {
-		return nil, g.firstErr
-	}
-	return g.generate()
 }
 
 type generator struct {
@@ -109,6 +144,7 @@ type generator struct {
 	sourceName            string
 	prefix                string
 	options               Options
+	baseClassNames        BaseClassNames
 	resolver              *NameResolver
 	// declarations indexes every message and enum declared by the file being
 	// generated and by its imports, which is what resolveTypeReference walks.
