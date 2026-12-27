@@ -373,14 +373,18 @@ message Outer {
 
 	assert.Contains(t, got, "Dictionary[String, ShadowOuterMode]",
 		"a map value must bind to the nested message\n%s", got)
-	assert.Contains(t, got, "var _one: ShadowOuterMode = null",
-		"a oneof field must bind to the nested message\n%s", got)
+	assert.Contains(t, got, "var _choice_storage: Variant = null",
+		"a oneof group must declare a single Variant storage slot\n%s", got)
+	assert.NotContains(t, got, "var _one:",
+		"a oneof arm must not declare its own backing field\n%s", got)
 	assert.Contains(t, got, "func set_one(value: ShadowOuterMode)",
 		"a oneof message field's setter must take the bound message class\n%s", got)
+	assert.Contains(t, got, "func get_one() -> ShadowOuterMode:\n\tif _oneof_choice == ChoiceOneOf.ONE:\n\t\treturn _choice_storage\n\treturn null",
+		"a oneof message field's getter must return the bound message class and default to null\n%s", got)
 	assert.Contains(t, got, "var msg_item: ShadowOuterMode = ShadowOuterMode.new()",
 		"a oneof message field must be constructed, not assigned an enum value\n%s", got)
-	assert.Contains(t, got, "_select_choice(ChoiceOneOf.ONE)\n\t\t\t\t_one = msg_item",
-		"a oneof message field decode must transition the oneof before assigning\n%s", got)
+	assert.Contains(t, got, "_select_choice(ChoiceOneOf.ONE)\n\t\t\t\t_choice_storage = msg_item",
+		"a oneof message field decode must transition the oneof before assigning to group storage\n%s", got)
 	assert.NotContains(t, got, "ShadowMode",
 		"neither reference may resolve to the file-scope enum wrapper\n%s", got)
 	assert.NotContains(t, got, "= 0 as ShadowOuterMode",

@@ -18,8 +18,7 @@ var _experience: int = 0
 var _status: ExamplePlayerStatus.PlayerStatus = 0 as ExamplePlayerStatus.PlayerStatus
 var _inventory: Array[String] = []
 var _position: ExamplePlayerPosition = null
-var _email: String = ""
-var _discord: String = ""
+var _contact_storage: Variant = null
 var _stats: Dictionary[String, int] = {}
 var _status_effects: Dictionary[String, ExamplePlayerStatus.PlayerStatus] = {}
 
@@ -81,19 +80,18 @@ func get_position() -> ExamplePlayerPosition:
 func _select_contact(next_case: ContactOneOf) -> void:
 	if _oneof_contact == next_case:
 		return
-	_email = ""
-	_discord = ""
+	_contact_storage = null
 	_oneof_contact = next_case
 
 
 func set_email(value: String) -> void:
 	_select_contact(ContactOneOf.EMAIL)
-	_email = value
+	_contact_storage = value
 
 
 func get_email() -> String:
-	if _oneof_contact == ContactOneOf.EMAIL:
-		return _email
+	if _oneof_contact == ContactOneOf.EMAIL and _contact_storage != null:
+		return _contact_storage
 	return ""
 
 
@@ -103,12 +101,12 @@ func has_email() -> bool:
 
 func set_discord(value: String) -> void:
 	_select_contact(ContactOneOf.DISCORD)
-	_discord = value
+	_contact_storage = value
 
 
 func get_discord() -> String:
-	if _oneof_contact == ContactOneOf.DISCORD:
-		return _discord
+	if _oneof_contact == ContactOneOf.DISCORD and _contact_storage != null:
+		return _contact_storage
 	return ""
 
 
@@ -212,14 +210,16 @@ func to_bytes() -> PackedByteArray:
 	match _oneof_contact:
 		ContactOneOf.EMAIL:
 			# Field email
+			var arm_value: String = get_email()
 			result.append_array(ProtoCoreUtils.encode_varint(66))
-			var str_data: PackedByteArray = ProtoCoreUtils.encode_string(_email)
+			var str_data: PackedByteArray = ProtoCoreUtils.encode_string(arm_value)
 			result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
 			result.append_array(str_data)
 		ContactOneOf.DISCORD:
 			# Field discord
+			var arm_value: String = get_discord()
 			result.append_array(ProtoCoreUtils.encode_varint(74))
-			var str_data: PackedByteArray = ProtoCoreUtils.encode_string(_discord)
+			var str_data: PackedByteArray = ProtoCoreUtils.encode_string(arm_value)
 			result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
 			result.append_array(str_data)
 	# Map field stats
@@ -490,7 +490,7 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				if offset + length > data.size():
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_select_contact(ContactOneOf.EMAIL)
-				_email = ProtoCoreUtils.decode_string(data, offset, length)
+				_contact_storage = ProtoCoreUtils.decode_string(data, offset, length)
 				offset += length
 			9:
 				# Field discord
@@ -505,7 +505,7 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				if offset + length > data.size():
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_select_contact(ContactOneOf.DISCORD)
-				_discord = ProtoCoreUtils.decode_string(data, offset, length)
+				_contact_storage = ProtoCoreUtils.decode_string(data, offset, length)
 				offset += length
 			_:
 				# Skip unknown field
@@ -572,10 +572,14 @@ func to_text(indent_level: int = 0) -> String:
 	# Oneof group: contact
 	match _oneof_contact:
 		ContactOneOf.EMAIL:
-			result += indent + 'email: "' + ProtoCoreUtils.escape_string_text_format(_email) + '"\n'
+			var arm_value: String = get_email()
+			result += indent + 'email: "' + ProtoCoreUtils.escape_string_text_format(
+					arm_value
+			) + '"\n'
 		ContactOneOf.DISCORD:
+			var arm_value: String = get_discord()
 			result += indent + 'discord: "' + ProtoCoreUtils.escape_string_text_format(
-					_discord
+					arm_value
 			) + '"\n'
 
 	# Map field stats
@@ -753,7 +757,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				if "error" in str_result:
 					return ProtoCoreUtils.ProtobufError.UNDEFINED_STATE
 				_select_contact(ContactOneOf.EMAIL)
-				_email = str_result["value"]
+				_contact_storage = str_result["value"]
 				pos = str_result["pos"]
 			"discord":
 				# Parse colon
@@ -768,7 +772,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				if "error" in str_result:
 					return ProtoCoreUtils.ProtobufError.UNDEFINED_STATE
 				_select_contact(ContactOneOf.DISCORD)
-				_discord = str_result["value"]
+				_contact_storage = str_result["value"]
 				pos = str_result["pos"]
 			"stats":
 				# Parse map entry
@@ -925,10 +929,12 @@ func _to_string() -> String:
 		parts.append("status_effects: " + str(_status_effects))
 	match _oneof_contact:
 		ContactOneOf.EMAIL:
-			if _email != "":
-				parts.append("email: " + str(_email))
+			var arm_value: String = get_email()
+			if arm_value != "":
+				parts.append("email: " + str(arm_value))
 		ContactOneOf.DISCORD:
-			if _discord != "":
-				parts.append("discord: " + str(_discord))
+			var arm_value: String = get_discord()
+			if arm_value != "":
+				parts.append("discord: " + str(arm_value))
 
 	return "Player { " + ", ".join(parts) + " }"

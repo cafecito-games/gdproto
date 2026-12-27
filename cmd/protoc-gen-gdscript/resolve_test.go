@@ -135,11 +135,13 @@ message Outer {
 			class:    "ShadowOuter.pb.gd",
 			wantContains: []string{
 				"Dictionary[String, ShadowOuterMode]",
-				"var _one: ShadowOuterMode = null",
+				"var _choice_storage: Variant = null",
+				"func set_one(value: ShadowOuterMode) -> void:",
+				"func get_one() -> ShadowOuterMode:\n\tif _oneof_choice == ChoiceOneOf.ONE:\n\t\treturn _choice_storage\n\treturn null",
 				"var msg_item: ShadowOuterMode = ShadowOuterMode.new()",
-				"_select_choice(ChoiceOneOf.ONE)\n\t\t\t\t_one = msg_item",
+				"_select_choice(ChoiceOneOf.ONE)\n\t\t\t\t_choice_storage = msg_item",
 			},
-			wantAbsent: []string{"ShadowMode", "= 0 as ShadowOuterMode"},
+			wantAbsent: []string{"ShadowMode", "= 0 as ShadowOuterMode", "var _one:"},
 		},
 		{
 			name: "a nested enum referenced from a deeper message is qualified",

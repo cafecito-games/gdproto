@@ -36,3 +36,20 @@ message StoredMessage {
     string label = 10;
   }
 }
+
+message ResourceOneofCategories {
+  option (gdproto.resource) = true;
+
+  string choice_storage = 1;
+
+  oneof choice {
+    int32 count = 2;
+    string label = 3;
+    bool active = 4;
+    float weight = 5;
+    bytes raw = 6;
+    ResourceMode mode = 7;
+    ResourceChild child = 8;
+    string name = 9;
+  }
+}

@@ -281,9 +281,9 @@ func TestGenerateAccessorBodies(t *testing.T) {
 		"func add_inventory(value: String) -> void:\n\t_inventory.append(value)",
 		"func add_stats(key: String, value: int) -> void:\n\t_stats[key] = value",
 		"func get_stats() -> Dictionary[String, int]:\n\treturn _stats",
-		"func _select_contact(next_case: ContactOneOf) -> void:\n\tif _oneof_contact == next_case:\n\t\treturn\n\t_email = \"\"\n\t_oneof_contact = next_case",
-		"func set_email(value: String) -> void:\n\t_select_contact(ContactOneOf.EMAIL)\n\t_email = value",
-		"func get_email() -> String:\n\tif _oneof_contact == ContactOneOf.EMAIL:\n\t\treturn _email\n\treturn \"\"",
+		"func _select_contact(next_case: ContactOneOf) -> void:\n\tif _oneof_contact == next_case:\n\t\treturn\n\t_contact_storage = null\n\t_oneof_contact = next_case",
+		"func set_email(value: String) -> void:\n\t_select_contact(ContactOneOf.EMAIL)\n\t_contact_storage = value",
+		"func get_email() -> String:\n\tif _oneof_contact == ContactOneOf.EMAIL and _contact_storage != null:\n\t\treturn _contact_storage\n\treturn \"\"",
 		"func has_email() -> bool:\n\treturn _oneof_contact == ContactOneOf.EMAIL",
 	} {
 		if !strings.Contains(out, want) {
@@ -390,7 +390,8 @@ func TestGenerateToBytesStringRepeatedMessageOneofMap(t *testing.T) {
 		"# Field inventory (repeated)",
 		"for item: String in _inventory:",
 		"# Field email",
-		`if _email != "":`,
+		"var arm_value: String = get_email()",
+		`if arm_value != "":`,
 		"# Map field stats",
 		"for key: String in _stats:",
 		"var value: int = _stats[key]",
@@ -662,7 +663,7 @@ message MultiPacket {
 
 		assert.Contains(t, got, "var text_value: String = str_result[\"value\"]\n\t\t\t\t_first_payload = text_value.to_utf8_buffer()")
 		assert.Contains(t, got, "var text_value_2: String = str_result[\"value\"]\n\t\t\t\t_second_payload = text_value_2.to_utf8_buffer()")
-		assert.Contains(t, got, "var text_value_3: String = str_result[\"value\"]\n\t\t\t\t_third_payload = text_value_3.to_utf8_buffer()")
+		assert.Contains(t, got, "var text_value_3: String = str_result[\"value\"]\n\t\t\t\t_body_storage = text_value_3.to_utf8_buffer()")
 		assert.NotContains(t, got, "as String")
 	})
 
@@ -1206,7 +1207,13 @@ message Unit {
 	require.NotNil(t, f, "missing GameUnit; got %v", classNames(files))
 	got := mustSource(t, *f)
 
-	assert.Contains(t, got, "var _favorite: GameTeam.Team = 0 as GameTeam.Team",
+	assert.Contains(t, got, "var _pick_storage: Variant = null",
+		"oneof group should emit a single Variant storage slot\n%s", got)
+	assert.NotContains(t, got, "var _favorite:",
+		"oneof arm must not declare a per-arm backing variable\n%s", got)
+	assert.Contains(t, got, "func set_favorite(value: GameTeam.Team) -> void:",
+		"oneof enum field setter must take the resolved enum type\n%s", got)
+	assert.Contains(t, got, "return 0 as GameTeam.Team",
 		"oneof field typed as an unqualified top-level enum should default to the zero enum value\n%s", got)
 	assert.NotContains(t, got, "func new_favorite()",
 		"an enum field must not get a message constructor accessor\n%s", got)
@@ -1361,12 +1368,13 @@ message Outer {
 		"@export_storage var _has_level: bool = false",
 		"@export_storage var _tags: Array[String] = []",
 		"@export_storage var _attributes: Dictionary[String, int] = {}",
-		"@export_storage var _count: int = 0",
-		`@export_storage var _label: String = ""`,
+		"@export_storage var _choice_storage: Variant = null",
 		"@export_storage var _oneof_choice: ChoiceOneOf = ChoiceOneOf.UNSET",
 	} {
 		assert.Contains(t, got, declaration)
 	}
+	assert.NotContains(t, got, "var _count:")
+	assert.NotContains(t, got, "var _label:")
 	for _, method := range []string{
 		"func set_name_pb(value: String) -> void:",
 		"func get_name_pb() -> String:",

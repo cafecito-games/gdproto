@@ -28,7 +28,6 @@ func varintResultVar(name, code string) gdast.VarDeclaration {
 // per-field decode for its wire format.
 func (g *generator) generateFromBytes(
 	m *ast.Message,
-	oneofHelpers map[*ast.Oneof]string,
 	declarationNamespace map[string]bool,
 ) gdast.Function {
 	if isEmptyMessage(m) {
@@ -78,7 +77,7 @@ func (g *generator) generateFromBytes(
 	}
 	for _, o := range m.Oneofs {
 		for _, f := range o.Fields {
-			transition := newOneofTransition(o, f, oneofHelpers, declarationNamespace)
+			transition := g.newOneofTransition(o, f, declarationNamespace)
 			cases = append(cases, gdast.MatchCase{
 				Pattern: strconv.Itoa(f.Number),
 				Body:    g.fieldDeserialization(f, transition),
@@ -220,9 +219,12 @@ func (g *generator) fieldDeserialization(f *ast.Field, transition *oneofTransiti
 // singleFieldDeserialization decodes a non-repeated scalar/message/enum field
 // inline into its private storage variable, then advances `offset`. When
 // transition is non-nil, the group's transition helper runs after validation
-// succeeds and before writing the decoded value so sibling arms are cleared.
+// succeeds and before writing the decoded value into the group's storage slot.
 func (g *generator) singleFieldDeserialization(f *ast.Field, transition *oneofTransition) []gdast.Statement {
 	fieldVar := "_" + f.Name
+	if transition != nil {
+		fieldVar = transition.storageVar
+	}
 	if g.isEnumField(f) {
 		return enumVarintAssign(fieldVar, g.renderedFieldType(f), transition)
 	}

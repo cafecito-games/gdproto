@@ -188,15 +188,14 @@ var reservedBaseProperties = []string{
 	"script",
 }
 
-// messageDeclarationNamespace collects every class-level identifier declared or
-// inherited on a generated message class, including fields, presence flags,
-// oneof enums/trackers/helpers, nested enums, public accessors, enum text
-// helpers, and reserved Object/Resource members.
-func (g *generator) messageDeclarationNamespace(
+// fixedMessageDeclarationNamespace collects every fixed class-level identifier
+// declared or inherited on a generated message class prior to allocating
+// collision-safe synthesized private members (optional presence flags and oneof
+// tracking, storage, and transition helper identifiers).
+func (g *generator) fixedMessageDeclarationNamespace(
 	message *ast.Message,
 	resource bool,
 	accessors accessorNames,
-	oneofHelpers map[*ast.Oneof]string,
 ) map[string]bool {
 	used := map[string]bool{}
 	for _, member := range reservedMessageMembers {
@@ -215,21 +214,13 @@ func (g *generator) messageDeclarationNamespace(
 	}
 	for _, field := range message.Fields {
 		used["_"+field.Name] = true
-		if tracksScalarPresence(field) {
-			used[g.presenceVar(field)] = true
-		}
 	}
 	for _, mapField := range message.Maps {
 		used["_"+mapField.Name] = true
 	}
 	for _, oneof := range message.Oneofs {
-		used[oneofEnumName(oneof.Name)] = true
-		used[oneofTrackingVar(oneof.Name)] = true
-		if helperName, ok := oneofHelpers[oneof]; ok && helperName != "" {
-			used[helperName] = true
-		}
-		for _, field := range oneof.Fields {
-			used["_"+field.Name] = true
+		if oneof.Name != "" {
+			used[oneofEnumName(oneof.Name)] = true
 		}
 	}
 	for _, preferred := range g.preferredAccessorNames(message) {
@@ -244,49 +235,101 @@ func (g *generator) messageDeclarationNamespace(
 	return used
 }
 
-// allocateOneofHelperNames assigns each oneof group a deterministic private
-// transition helper name that does not collide with any declaration in the
-// generated class (fields, backing vars, presence vars, tracking vars, enums,
-// public accessors, enum text helpers, serialization methods, or native
-// Resource methods).
-func (g *generator) allocateOneofHelperNames(
+// messageDeclarationNamespace collects every class-level identifier declared or
+// inherited on a generated message class, including regular and map backing
+// fields, optional presence flags, oneof enums/trackers/storage slots/helpers,
+// nested enums, public accessors, enum text helpers, and reserved
+// Object/Resource members.
+func (g *generator) messageDeclarationNamespace(
 	message *ast.Message,
 	resource bool,
 	accessors accessorNames,
-) map[*ast.Oneof]string {
-	if len(message.Oneofs) == 0 {
-		return nil
+) map[string]bool {
+	used := g.fixedMessageDeclarationNamespace(message, resource, accessors)
+	for _, field := range message.Fields {
+		if tracksScalarPresence(field) {
+			if presenceName := g.presenceVar(field); presenceName != "" {
+				used[presenceName] = true
+			}
+		}
 	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name == "" {
+			continue
+		}
+		used[g.oneofTrackingVar(oneof)] = true
+		used[g.oneofStorageVar(oneof)] = true
+		used[g.oneofHelperName(oneof)] = true
+	}
+	return used
+}
 
-	used := g.messageDeclarationNamespace(message, resource, accessors, nil)
+// allocateMessageNames assigns deterministic, collision-safe private names for
+// optional presence flags and for each oneof group's discriminator, Variant
+// storage slot, and transition helper against the message's complete
+// declaration namespace.
+func (g *generator) allocateMessageNames(
+	message *ast.Message,
+	resource bool,
+	accessors accessorNames,
+) {
+	used := g.fixedMessageDeclarationNamespace(message, resource, accessors)
 
-	preferredHelpers := make(map[string]bool, len(message.Oneofs))
+	preferredSynthesized := map[string]bool{}
+	for _, field := range message.Fields {
+		if tracksScalarPresence(field) {
+			preferredSynthesized["_has_"+field.Name] = true
+		}
+	}
 	for _, oneof := range message.Oneofs {
 		if oneof.Name == "" {
 			g.recordError(fmt.Errorf("message %q contains a oneof group with an empty name", message.Name))
 			continue
 		}
-		preferredHelpers[oneofTransitionHelperPreferredName(oneof.Name)] = true
+		if len(oneof.Fields) == 0 {
+			g.recordError(fmt.Errorf("message %q oneof %q must contain at least one field", message.Name, oneof.Name))
+		}
+		preferredSynthesized[oneofTrackingPreferredName(oneof.Name)] = true
+		preferredSynthesized[oneofStoragePreferredName(oneof.Name)] = true
+		preferredSynthesized[oneofTransitionHelperPreferredName(oneof.Name)] = true
 	}
 
-	allocated := make(map[string]bool, len(message.Oneofs))
-	result := make(map[*ast.Oneof]string, len(message.Oneofs))
-	for _, oneof := range message.Oneofs {
-		if oneof.Name == "" {
-			continue
-		}
-		preferred := oneofTransitionHelperPreferredName(oneof.Name)
+	claimSynthesizedName := func(preferred string) string {
 		candidate := preferred
-		if used[candidate] || allocated[candidate] {
+		if used[candidate] {
 			for suffix := 2; ; suffix++ {
 				candidate = preferred + "_" + strconv.Itoa(suffix)
-				if !used[candidate] && !allocated[candidate] && !preferredHelpers[candidate] {
+				if !used[candidate] && !preferredSynthesized[candidate] {
 					break
 				}
 			}
 		}
-		allocated[candidate] = true
-		result[oneof] = candidate
+		used[candidate] = true
+		return candidate
 	}
-	return result
+
+	for _, field := range message.Fields {
+		if !tracksScalarPresence(field) {
+			continue
+		}
+		g.presenceNames[field] = claimSynthesizedName("_has_" + field.Name)
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name == "" {
+			continue
+		}
+		g.oneofTrackingNames[oneof] = claimSynthesizedName(oneofTrackingPreferredName(oneof.Name))
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name == "" {
+			continue
+		}
+		g.oneofStorageNames[oneof] = claimSynthesizedName(oneofStoragePreferredName(oneof.Name))
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name == "" {
+			continue
+		}
+		g.oneofHelperNames[oneof] = claimSynthesizedName(oneofTransitionHelperPreferredName(oneof.Name))
+	}
 }

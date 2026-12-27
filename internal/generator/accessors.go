@@ -14,7 +14,6 @@ func (g *generator) generateAccessors(
 	m *ast.Message,
 	resource bool,
 	names accessorNames,
-	oneofHelpers map[*ast.Oneof]string,
 ) []gdast.Node {
 	var groups [][]gdast.Node
 
@@ -22,11 +21,10 @@ func (g *generator) generateAccessors(
 		groups = append(groups, g.fieldAccessors(f, resource, names))
 	}
 	for _, oneof := range m.Oneofs {
-		helperName := oneofHelpers[oneof]
 		armDefaults := g.resolveOneofArmDefaults(m.Name, oneof)
-		groups = append(groups, []gdast.Node{g.generateOneofTransitionHelper(oneof, helperName, armDefaults)})
+		groups = append(groups, []gdast.Node{g.generateOneofTransitionHelper(oneof)})
 		for _, f := range oneof.Fields {
-			groups = append(groups, g.oneofFieldAccessors(f, oneof, names, helperName, armDefaults[f]))
+			groups = append(groups, g.oneofFieldAccessors(f, oneof, names, armDefaults[f]))
 		}
 	}
 	for _, mf := range m.Maps {
@@ -144,20 +142,20 @@ func (g *generator) presenceVar(f *ast.Field) string { return g.presenceNames[f]
 
 // oneofFieldAccessors emits the setter, getter, and `has_<field>` for a field
 // that participates in a oneof group. The setter delegates case transitions
-// and arm resets to the group's shared transition helper before assigning the
-// new value. The getter consults the group's discriminator and returns the
-// arm's generated default when inactive so it agrees with `has_<field>` and the
-// case getter even if stale backing state was restored from disk.
+// and storage resets to the group's shared transition helper before writing the
+// new value into the group's Variant storage slot. The getter consults the
+// group's discriminator and returns the arm's concrete generated default when
+// inactive (or when a non-message arm's restored Variant storage slot is null).
 func (g *generator) oneofFieldAccessors(
 	f *ast.Field,
 	oneof *ast.Oneof,
 	names accessorNames,
-	transitionHelper string,
 	defaultExpression string,
 ) []gdast.Node {
 	gdType := g.renderedFieldType(f)
-	fieldVar := "_" + f.Name
-	trackingVar := oneofTrackingVar(oneof.Name)
+	storageVar := g.oneofStorageVar(oneof)
+	trackingVar := g.oneofTrackingVar(oneof)
+	transitionHelper := g.oneofHelperName(oneof)
 	enumValue := oneofEnumQualified(oneof.Name, f.Name)
 	if defaultExpression == "" {
 		defaultExpression = "null"
@@ -167,7 +165,17 @@ func (g *generator) oneofFieldAccessors(
 		gdast.ExpressionStatement{
 			Expression: gdast.Call(transitionHelper, gdast.RawExpression{Code: enumValue}),
 		},
-		gdast.Assign(fieldVar, gdast.V("value")),
+		gdast.Assign(storageVar, gdast.V("value")),
+	}
+
+	activeCondition := gdast.Expression(
+		gdast.Eq(gdast.V(trackingVar), gdast.RawExpression{Code: enumValue}),
+	)
+	if !g.isMessageLikeType(f) {
+		activeCondition = gdast.And(
+			activeCondition,
+			gdast.Ne(gdast.V(storageVar), gdast.Lit(nil)),
+		)
 	}
 
 	set := gdast.Function{
@@ -181,8 +189,8 @@ func (g *generator) oneofFieldAccessors(
 		ReturnType: gdType,
 		Body: []gdast.Statement{
 			gdast.IfStatement{
-				Condition: gdast.Eq(gdast.V(trackingVar), gdast.RawExpression{Code: enumValue}),
-				Body:      []gdast.Statement{gdast.Ret(gdast.V(fieldVar))},
+				Condition: activeCondition,
+				Body:      []gdast.Statement{gdast.Ret(gdast.V(storageVar))},
 			},
 			gdast.Ret(gdast.RawExpression{Code: defaultExpression}),
 		},

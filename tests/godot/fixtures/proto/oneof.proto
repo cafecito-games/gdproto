@@ -42,3 +42,48 @@ message CollideOneofHost {
     string text = 3;
   }
 }
+
+message SingleArmOneofHost {
+  oneof only {
+    int32 single_value = 1;
+  }
+}
+
+message HostileOneofHost {
+  string choice_storage = 1;
+  string oneof_choice = 2;
+  string select_choice = 3;
+
+  enum ArmState {
+    ARM_STATE_UNSPECIFIED = 0;
+    ARM_STATE_ACTIVE = 1;
+  }
+
+  oneof choice {
+    int32 number = 4;
+    string text = 5;
+    ArmState state = 6;
+    OneofPayload payload = 7;
+  }
+}
+
+message ArmNamedStorageOneofHost {
+  oneof choice {
+    int32 choice_storage = 1;
+    string label = 2;
+  }
+}
+
+message ScalarWireTypesOneofHost {
+  oneof value {
+    int64 int64_arm = 1;
+    uint64 uint64_arm = 2;
+    sint32 sint32_arm = 3;
+    sint64 sint64_arm = 4;
+    fixed32 fixed32_arm = 5;
+    fixed64 fixed64_arm = 6;
+    sfixed32 sfixed32_arm = 7;
+    sfixed64 sfixed64_arm = 8;
+    double double_arm = 9;
+  }
+}

@@ -41,16 +41,43 @@ func oneofEnumQualified(oneofName, fieldName string) string {
 	return oneofEnumName(oneofName) + "." + oneofEnumValue(fieldName)
 }
 
-// oneofTrackingVar returns the name of the private tracking field associated
-// with a oneof group.
-func oneofTrackingVar(oneofName string) string {
+// oneofTrackingPreferredName returns the preferred private discriminator field
+// name associated with a oneof group.
+func oneofTrackingPreferredName(oneofName string) string {
 	return "_oneof_" + oneofName
+}
+
+// oneofStoragePreferredName returns the preferred private Variant storage slot
+// name associated with a oneof group.
+func oneofStoragePreferredName(oneofName string) string {
+	return "_" + oneofName + "_storage"
 }
 
 // oneofTransitionHelperPreferredName returns the preferred private helper name
 // for transitioning a oneof group to a new active case.
 func oneofTransitionHelperPreferredName(oneofName string) string {
 	return "_select_" + oneofName
+}
+
+func (g *generator) oneofTrackingVar(oneof *ast.Oneof) string {
+	if allocated, ok := g.oneofTrackingNames[oneof]; ok && allocated != "" {
+		return allocated
+	}
+	return oneofTrackingPreferredName(oneof.Name)
+}
+
+func (g *generator) oneofStorageVar(oneof *ast.Oneof) string {
+	if allocated, ok := g.oneofStorageNames[oneof]; ok && allocated != "" {
+		return allocated
+	}
+	return oneofStoragePreferredName(oneof.Name)
+}
+
+func (g *generator) oneofHelperName(oneof *ast.Oneof) string {
+	if allocated, ok := g.oneofHelperNames[oneof]; ok && allocated != "" {
+		return allocated
+	}
+	return oneofTransitionHelperPreferredName(oneof.Name)
 }
 
 var fromBytesOneofMessageEnclosingLocals = []string{
@@ -78,28 +105,25 @@ var fromTextOneofMessageEnclosingLocals = []string{
 	"text",
 }
 
-// oneofTransition carries the allocated private transition helper, target case
-// constant, and collision-safe temporary message variable names used when
-// activating a oneof arm.
+// oneofTransition carries the allocated private transition helper, shared
+// group storage variable, target case constant, and collision-safe temporary
+// message variable names used when activating a oneof arm.
 type oneofTransition struct {
 	helperName            string
+	storageVar            string
 	enumValue             string
 	fromBytesMessageLocal string
 	fromTextMessageLocal  string
 }
 
-func newOneofTransition(
+func (g *generator) newOneofTransition(
 	oneof *ast.Oneof,
 	field *ast.Field,
-	oneofHelpers map[*ast.Oneof]string,
 	declarationNamespace map[string]bool,
 ) *oneofTransition {
-	helperName := oneofHelpers[oneof]
-	if helperName == "" {
-		helperName = oneofTransitionHelperPreferredName(oneof.Name)
-	}
 	return &oneofTransition{
-		helperName:            helperName,
+		helperName:            g.oneofHelperName(oneof),
+		storageVar:            g.oneofStorageVar(oneof),
 		enumValue:             oneofEnumQualified(oneof.Name, field.Name),
 		fromBytesMessageLocal: allocateCollisionSafeLocal("msg_item", declarationNamespace, fromBytesOneofMessageEnclosingLocals),
 		fromTextMessageLocal:  allocateCollisionSafeLocal("msg_instance", declarationNamespace, fromTextOneofMessageEnclosingLocals),
@@ -134,9 +158,13 @@ func (transition *oneofTransition) line(indent string) string {
 	return indent + transition.helperName + "(" + transition.enumValue + ")\n"
 }
 
-// resolveOneofArmDefaults validates and returns the reset default expression
-// for every arm in a oneof group, recording fail-closed errors once per field.
+// resolveOneofArmDefaults validates and returns the default expression for
+// every arm in a oneof group, recording fail-closed errors once per field.
 func (g *generator) resolveOneofArmDefaults(messageName string, oneof *ast.Oneof) map[*ast.Field]string {
+	if len(oneof.Fields) == 0 {
+		g.recordError(fmt.Errorf("message %q oneof %q must contain at least one field", messageName, oneof.Name))
+		return nil
+	}
 	defaults := make(map[*ast.Field]string, len(oneof.Fields))
 	for _, field := range oneof.Fields {
 		defaultExpression, ok := g.oneofArmResetDefault(messageName, oneof.Name, field)
@@ -147,34 +175,23 @@ func (g *generator) resolveOneofArmDefaults(messageName string, oneof *ast.Oneof
 	return defaults
 }
 
-// generateOneofTransitionHelper emits the shared private helper that resets all
-// backing arms of a oneof group to their generated defaults when switching to a
-// different case, while leaving state untouched on a same-case transition.
-func (g *generator) generateOneofTransitionHelper(
-	oneof *ast.Oneof,
-	helperName string,
-	armDefaults map[*ast.Field]string,
-) gdast.Function {
+// generateOneofTransitionHelper emits the shared private helper that clears the
+// oneof group's Variant storage slot when switching to a different case, while
+// leaving state untouched on a same-case transition.
+func (g *generator) generateOneofTransitionHelper(oneof *ast.Oneof) gdast.Function {
 	enumName := oneofEnumName(oneof.Name)
-	trackingVar := oneofTrackingVar(oneof.Name)
+	trackingVar := g.oneofTrackingVar(oneof)
+	storageVar := g.oneofStorageVar(oneof)
+	helperName := g.oneofHelperName(oneof)
 
 	body := []gdast.Statement{
 		gdast.IfStatement{
 			Condition: gdast.Eq(gdast.V(trackingVar), gdast.V("next_case")),
 			Body:      []gdast.Statement{gdast.Ret(nil)},
 		},
+		gdast.Assign(storageVar, gdast.Lit(nil)),
+		gdast.Assign(trackingVar, gdast.V("next_case")),
 	}
-	for _, field := range oneof.Fields {
-		defaultExpression, ok := armDefaults[field]
-		if !ok {
-			continue
-		}
-		body = append(body, gdast.Assign(
-			"_"+field.Name,
-			gdast.RawExpression{Code: defaultExpression},
-		))
-	}
-	body = append(body, gdast.Assign(trackingVar, gdast.V("next_case")))
 
 	return gdast.Function{
 		Name:       helperName,
@@ -238,13 +255,13 @@ func generateOneofEnum(oneof *ast.Oneof) gdast.EnumDefinition {
 
 // generateOneofCaseGetter emits `func get_<group>_case() -> <Group>OneOf` that
 // exposes the current oneof tracking enum value to callers.
-func generateOneofCaseGetter(oneof *ast.Oneof, methodName string) gdast.Function {
+func (g *generator) generateOneofCaseGetter(oneof *ast.Oneof, methodName string) gdast.Function {
 	enumName := oneofEnumName(oneof.Name)
 	return gdast.Function{
 		Name:       methodName,
 		ReturnType: enumName,
 		Body: []gdast.Statement{
-			gdast.Ret(gdast.V(oneofTrackingVar(oneof.Name))),
+			gdast.Ret(gdast.V(g.oneofTrackingVar(oneof))),
 		},
 	}
 }

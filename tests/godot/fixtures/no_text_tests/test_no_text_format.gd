@@ -1,6 +1,7 @@
 extends VestTest
 
 const SAVE_PATH := "user://gdproto-no-text-resource.tres"
+const BINARY_SAVE_PATH := "user://gdproto-no-text-resource.res"
 
 
 func test_text_format_methods_omitted_and_debug_string_preserved():
@@ -97,10 +98,44 @@ func test_oneof_optional_collections_and_resource_without_text_format():
 	expect_equal(loaded.get_count(), 9)
 	expect_equal(loaded.to_bytes(), stored.to_bytes())
 	expect_equal(str(loaded).contains("StoredMessage {"), true)
+
+	for save_path in [SAVE_PATH, BINARY_SAVE_PATH]:
+		var float_stored := ResourceResourceOneofCategories.new()
+		float_stored.set_choice_storage("no-text-regular")
+		float_stored.set_weight(3.0)
+		expect_equal(ResourceSaver.save(float_stored, save_path), OK)
+		var loaded_float := ResourceLoader.load(
+			save_path,
+			"",
+			ResourceLoader.CACHE_MODE_IGNORE,
+		) as ResourceResourceOneofCategories
+		expect_equal(loaded_float == null, false)
+		expect_equal(loaded_float.get_choice_storage(), "no-text-regular")
+		expect_equal(loaded_float.get_choice_case(), ResourceResourceOneofCategories.ChoiceOneOf.WEIGHT)
+		expect_equal(typeof(loaded_float._choice_storage_2), TYPE_FLOAT)
+		expect_equal(is_equal_approx(loaded_float.get_weight(), 3.0), true)
+		expect_equal(loaded_float.to_bytes(), float_stored.to_bytes())
+
+		var child_stored := ResourceResourceOneofCategories.new()
+		var child := ResourceResourceChild.new()
+		child.set_value(19)
+		child_stored.set_child(child)
+		expect_equal(ResourceSaver.save(child_stored, save_path), OK)
+		var loaded_child := ResourceLoader.load(
+			save_path,
+			"",
+			ResourceLoader.CACHE_MODE_IGNORE,
+		) as ResourceResourceOneofCategories
+		expect_equal(loaded_child == null, false)
+		expect_equal(loaded_child.get_choice_case(), ResourceResourceOneofCategories.ChoiceOneOf.CHILD)
+		expect_equal(loaded_child.get_child().get_value(), 19)
+		expect_equal(loaded_child.to_bytes(), child_stored.to_bytes())
+
 	_remove_saved_resource()
 
 
 func _remove_saved_resource():
-	var absolute_path := ProjectSettings.globalize_path(SAVE_PATH)
-	if FileAccess.file_exists(SAVE_PATH):
-		DirAccess.remove_absolute(absolute_path)
+	for path in [SAVE_PATH, BINARY_SAVE_PATH]:
+		var absolute_path := ProjectSettings.globalize_path(path)
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(absolute_path)
