@@ -656,6 +656,26 @@ enum Mode {
 		}
 	})
 
+	t.Run("enum only proto named proto.proto can emit ProtoResourceMessage wrapper", func(t *testing.T) {
+		request := buildRequestFromDescriptorSet(t, []string{"proto.proto"}, map[string]string{
+			"proto.proto": `syntax = "proto3";
+enum ResourceMessage {
+  RESOURCE_MESSAGE_UNSPECIFIED = 0;
+}`,
+		})
+
+		response := runPluginRequest(t, request)
+		wantFilenames := []string{
+			"ProtoResourceMessage.pb.gd",
+			"ProtoResourceMessage.pb.gd.uid",
+			"proto_core_utils.gd",
+			"proto_core_utils.gd.uid",
+		}
+		if got := responseFilenames(response); !equalStringSlices(got, wantFilenames) {
+			t.Fatalf("emitted filenames mismatch:\n  got:  %v\n  want: %v", got, wantFilenames)
+		}
+	})
+
 	t.Run("empty proto emits no files", func(t *testing.T) {
 		request := buildRequestFromDescriptorSet(t, []string{"empty.proto"}, map[string]string{
 			"empty.proto": `syntax = "proto3";`,

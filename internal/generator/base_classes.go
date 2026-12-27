@@ -5,6 +5,9 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/cafecito-games/gdparser"
+	gdparserast "github.com/cafecito-games/gdparser/ast"
+
 	"github.com/cafecito-games/gdproto/internal/ast"
 	"github.com/cafecito-games/gdproto/internal/gdast"
 )
@@ -19,19 +22,25 @@ const (
 	ProtoResourceMessageClassName = "ProtoResourceMessage"
 )
 
-// reservedRuntimeClassNames lists global GDScript class_name identifiers owned
-// by gdproto's generated runtime files in deterministic order. Generated
-// message and enum wrapper classes must not claim these names.
-var reservedRuntimeClassNames = []string{
+// reservedCoreRuntimeClassNames lists global GDScript class_name identifiers
+// emitted whenever any declaration (enum or message) is generated.
+var reservedCoreRuntimeClassNames = []string{
 	ProtoCoreUtilsClassName,
+}
+
+// reservedMessageRuntimeClassNames lists global GDScript class_name identifiers
+// emitted only when at least one message is generated.
+var reservedMessageRuntimeClassNames = []string{
 	ProtoMessageClassName,
 	ProtoResourceMessageClassName,
 }
 
-// reservedGeneratedMethodLocals lists fixed parameter and local variable names
-// emitted inside generated message methods. Reserving them prevents base-class
-// member variables from triggering GDScript's SHADOWED_VARIABLE_BASE_CLASS
-// warning under strict warning configurations.
+// reservedGeneratedMethodLocals lists fixed parameter, local variable, and
+// loop iterator names emitted inside generated message methods across all
+// field, map, oneof, binary, text-format, and Resource restore shapes.
+// Reserving them prevents base-class member variables from triggering
+// GDScript's SHADOWED_VARIABLE_BASE_CLASS warning under strict warning
+// configurations, even for schemas that do not exercise every field shape.
 var reservedGeneratedMethodLocals = []string{
 	"_data",
 	"_indent_level",
@@ -39,17 +48,25 @@ var reservedGeneratedMethodLocals = []string{
 	"all_staged",
 	"arm_case",
 	"arm_value",
+	"byte_len",
 	"data",
 	"depth",
+	"end_offset",
 	"entry",
 	"entry_data",
+	"entry_field",
 	"entry_field_number",
 	"entry_key",
+	"entry_msg_data",
+	"entry_msg_result",
+	"entry_name_result",
 	"entry_offset",
 	"entry_tag",
 	"entry_tag_result",
 	"entry_wire_type",
+	"enum_name",
 	"enum_result",
+	"enum_value",
 	"existing_all",
 	"existing_group",
 	"field_name",
@@ -65,6 +82,7 @@ var reservedGeneratedMethodLocals = []string{
 	"item",
 	"key",
 	"key_data",
+	"key_msg_data",
 	"len_result",
 	"length",
 	"length_result",
@@ -73,9 +91,11 @@ var reservedGeneratedMethodLocals = []string{
 	"msg_data",
 	"msg_instance",
 	"msg_item",
+	"msg_len",
 	"msg_result",
 	"msg_start",
 	"msg_text",
+	"name",
 	"name_result",
 	"next_case",
 	"num_result",
@@ -87,6 +107,8 @@ var reservedGeneratedMethodLocals = []string{
 	"property",
 	"result",
 	"skip_len",
+	"skip_length_result",
+	"skip_result",
 	"str_data",
 	"str_len",
 	"str_result",
@@ -96,6 +118,7 @@ var reservedGeneratedMethodLocals = []string{
 	"text_value",
 	"value",
 	"value_data",
+	"value_msg_data",
 	"wire_type",
 }
 
@@ -109,6 +132,15 @@ var defaultBaseClassMemberSpecs []BaseClassMemberSpec
 func HasMessages(files ...*ast.ProtoFile) bool {
 	for _, file := range files {
 		if file != nil && len(file.Messages) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasMessagesInEntries(entries []FileEntry) bool {
+	for _, entry := range entries {
+		if HasMessages(entry.File) {
 			return true
 		}
 	}
@@ -302,7 +334,7 @@ func collectSchemaDeclarationNamespace(entries []FileEntry) map[string]bool {
 	// Ignore resolver errors here: GenerateWithOptions surfaces schema errors on
 	// its normal path, while partial synthetic ASTs in unit tests may omit unused
 	// transitive imports.
-	resolver, _ := NewNameResolver(validEntries)
+	resolver, _ := newNameResolver(validEntries, false)
 
 	for index, entry := range validEntries {
 		orderedEntries := make([]FileEntry, 0, len(validEntries))
@@ -314,10 +346,15 @@ func collectSchemaDeclarationNamespace(entries []FileEntry) map[string]bool {
 			orderedEntries = append(orderedEntries, otherEntry)
 		}
 
+		prefix, prefixErr := ResolvePrefix(entry.File, entry.Filename)
+		if prefixErr != nil {
+			prefix = "Inspection"
+		}
+
 		inspector := newGenerator(
 			entry.File,
 			entry.Filename,
-			"",
+			prefix,
 			Options{EmitTextFormat: true},
 			BaseClassNames{},
 			resolver,
@@ -328,21 +365,33 @@ func collectSchemaDeclarationNamespace(entries []FileEntry) map[string]bool {
 		}
 
 		for _, message := range entry.File.Messages {
-			collectMessageDeclarationNamespace(inspector, message, used)
+			collectMessageDeclarationNamespace(inspector, message, "", used)
 		}
 	}
 
 	return used
 }
 
-func collectMessageDeclarationNamespace(inspector *generator, message *ast.Message, used map[string]bool) {
+func collectMessageDeclarationNamespace(
+	inspector *generator,
+	message *ast.Message,
+	classChain string,
+	used map[string]bool,
+) {
 	if message == nil {
 		return
 	}
 
 	resource := inspector.isResourceMessage(message)
 	accessors := inspector.allocateAccessorNames(message, resource)
-	inspector.allocateMessageNames(message, resource, accessors)
+
+	if inspector.firstErr == nil && inspector.resolver != nil {
+		className := inspector.prefix + classChain + message.Name
+		class := inspector.generateMessageClass(message, className)
+		collectParsedGDScriptDeclarations(class.ToGDScript(0), used)
+	} else {
+		inspector.allocateMessageNames(message, resource, accessors)
+	}
 
 	for identifier := range inspector.messageDeclarationNamespace(message, resource, accessors) {
 		used[identifier] = true
@@ -379,9 +428,89 @@ func collectMessageDeclarationNamespace(inspector *generator, message *ast.Messa
 		}
 	}
 
+	childClassChain := classChain + message.Name
 	for _, nested := range message.NestedMessages {
-		collectMessageDeclarationNamespace(inspector, nested, used)
+		collectMessageDeclarationNamespace(inspector, nested, childClassChain, used)
 	}
+}
+
+// collectParsedGDScriptDeclarations walks the parsed GDScript syntax tree of a
+// rendered message class and records every class-level and method-local
+// declaration (variables, constants, functions, parameters, loop iterators,
+// enums, match bindings, signals, and inner classes) so no base-class member
+// can collide with or be shadowed by any generated identifier.
+func collectParsedGDScriptDeclarations(source string, used map[string]bool) {
+	parsed, err := gdparser.ParseString(source)
+	if err != nil || parsed == nil {
+		return
+	}
+	gdparserast.Inspect(parsed, func(node gdparserast.Node) bool {
+		switch declaration := node.(type) {
+		case *gdparserast.VariableDeclaration:
+			if declaration.Name != "" {
+				used[declaration.Name] = true
+			}
+			if declaration.GetterName != "" {
+				used[declaration.GetterName] = true
+			}
+			if declaration.SetterName != "" {
+				used[declaration.SetterName] = true
+			}
+			if declaration.Setter != nil && declaration.Setter.Parameter != "" {
+				used[declaration.Setter.Parameter] = true
+			}
+		case *gdparserast.FunctionDeclaration:
+			if declaration.Name != "" {
+				used[declaration.Name] = true
+			}
+			for index := range declaration.Parameters {
+				if name := declaration.Parameters[index].Name; name != "" {
+					used[name] = true
+				}
+			}
+		case *gdparserast.LambdaExpression:
+			if declaration.Name != "" {
+				used[declaration.Name] = true
+			}
+			for index := range declaration.Parameters {
+				if name := declaration.Parameters[index].Name; name != "" {
+					used[name] = true
+				}
+			}
+		case *gdparserast.ForStatement:
+			if declaration.Variable != "" {
+				used[declaration.Variable] = true
+			}
+		case *gdparserast.EnumDeclaration:
+			if declaration.Name != "" {
+				used[declaration.Name] = true
+			} else {
+				for index := range declaration.Members {
+					if name := declaration.Members[index].Name; name != "" {
+						used[name] = true
+					}
+				}
+			}
+		case *gdparserast.BindingPattern:
+			if declaration.Name != "" {
+				used[declaration.Name] = true
+			}
+		case *gdparserast.SignalDeclaration:
+			if declaration.Name != "" {
+				used[declaration.Name] = true
+			}
+			for index := range declaration.Parameters {
+				if name := declaration.Parameters[index].Name; name != "" {
+					used[name] = true
+				}
+			}
+		case *gdparserast.ClassDeclaration:
+			if declaration.Name != "" {
+				used[declaration.Name] = true
+			}
+		}
+		return true
+	})
 }
 
 func reserveUnresolvedFieldNames(field *ast.Field, used map[string]bool) {

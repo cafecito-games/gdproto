@@ -116,6 +116,10 @@ type indexEntry struct {
 // generate the same GDScript class name; the user can disambiguate by
 // setting (gdproto.class_prefix) on one of the offending files.
 func NewNameResolver(entries []FileEntry) (*NameResolver, error) {
+	return newNameResolver(entries, hasMessagesInEntries(entries))
+}
+
+func newNameResolver(entries []FileEntry, reserveMessageBaseClasses bool) (*NameResolver, error) {
 	var indexed []indexEntry
 	for _, e := range entries {
 		prefix, err := ResolvePrefix(e.File, e.Filename)
@@ -143,7 +147,13 @@ func NewNameResolver(entries []FileEntry) (*NameResolver, error) {
 	for _, entry := range indexed {
 		byClass[entry.class] = append(byClass[entry.class], entry)
 	}
-	for _, reservedClass := range reservedRuntimeClassNames {
+	reservedRuntimeClasses := reservedCoreRuntimeClassNames
+	if reserveMessageBaseClasses {
+		reservedRuntimeClasses = make([]string, 0, len(reservedCoreRuntimeClassNames)+len(reservedMessageRuntimeClassNames))
+		reservedRuntimeClasses = append(reservedRuntimeClasses, reservedCoreRuntimeClassNames...)
+		reservedRuntimeClasses = append(reservedRuntimeClasses, reservedMessageRuntimeClassNames...)
+	}
+	for _, reservedClass := range reservedRuntimeClasses {
 		entries := byClass[reservedClass]
 		if len(entries) == 0 {
 			continue

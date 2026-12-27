@@ -409,6 +409,28 @@ enum Mode {
 			t.Errorf("unexpected runtime base class file %s emitted for enum-only proto", unexpected)
 		}
 	}
+
+	protoEnumPath := filepath.Join(work, "proto.proto")
+	protoEnumSource := `syntax = "proto3";
+enum ResourceMessage {
+  RESOURCE_MESSAGE_UNSPECIFIED = 0;
+}
+`
+	if err := os.WriteFile(protoEnumPath, []byte(protoEnumSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	protoEnumOutDir := filepath.Join(work, "out-proto-enum")
+	out.Reset()
+	errOut.Reset()
+	if code := cli.Execute([]string{"-o", protoEnumOutDir, protoEnumPath}, &out, &errOut); code != 0 {
+		t.Fatalf("enum-only proto.proto failed with exit %d: stderr=%s", code, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(protoEnumOutDir, "ProtoResourceMessage.pb.gd")); err != nil {
+		t.Errorf("missing ProtoResourceMessage.pb.gd: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(protoEnumOutDir, "proto_resource_message.gd")); !os.IsNotExist(err) {
+		t.Errorf("unexpected proto_resource_message.gd emitted for enum-only proto.proto")
+	}
 }
 
 func TestCLIEmitTextFormatRejectsInvalidValuesWithoutWritingOutput(t *testing.T) {

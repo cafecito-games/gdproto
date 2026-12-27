@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cafecito-games/gdparser"
+	gdparserast "github.com/cafecito-games/gdparser/ast"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -410,25 +412,36 @@ message Stored {
 			"enum helper reservation must remain invariant when emit_text_format=false")
 	})
 
-	t.Run("generated method locals avoid allocated base class members", func(t *testing.T) {
+	t.Run("generated method locals and AST-extracted declarations mangle base class members", func(t *testing.T) {
 		file := mustParseProtoFile(t, `syntax = "proto3";
 message BytesCarrier {
   enum text_value {
     TEXT_VALUE_UNSPECIFIED = 0;
   }
   bytes payload = 1;
+  repeated int32 ids = 2;
 }`, "carrier.proto")
 
-		// text_value is reserved as a generated method local, so the base class
-		// spec receives text_value_2; BytesCarrier's own from_text local must
-		// then skip both text_value (its nested enum) and text_value_2 (the
-		// base class member) and choose text_value_3.
+		// BytesCarrier declares nested enum text_value, emits local text_value_2 in
+		// from_text, and emits local end_offset in from_bytes for repeated int32.
+		// AST declaration inspection reserves all of them so the base class shifts
+		// to text_value_3 and end_offset_2 without altering BytesCarrier's code.
 		specs := []generator.BaseClassMemberSpec{
 			{
 				PreferredName: "text_value",
 				Build: func(names generator.BaseClassNames) gdast.Node {
 					return gdast.VarDeclaration{
 						Name:         names.Resolve("text_value"),
+						TypeHint:     "int",
+						InitialValue: gdast.Lit(0),
+					}
+				},
+			},
+			{
+				PreferredName: "end_offset",
+				Build: func(names generator.BaseClassNames) gdast.Node {
+					return gdast.VarDeclaration{
+						Name:         names.Resolve("end_offset"),
 						TypeHint:     "int",
 						InitialValue: gdast.Lit(0),
 					}
@@ -444,13 +457,160 @@ message BytesCarrier {
 			specs,
 		)
 		require.NoError(t, err)
-		assert.Equal(t, "text_value_2", names.Resolve("text_value"))
+		assert.Equal(t, "text_value_3", names.Resolve("text_value"))
+		assert.Equal(t, "end_offset_2", names.Resolve("end_offset"))
 
 		carrier := findFile(files, "CarrierBytesCarrier")
 		require.NotNil(t, carrier)
 		source := mustSource(t, *carrier)
-		assert.Contains(t, source, "var text_value_3: String = str_result[\"value\"]")
-		assert.NotContains(t, source, "var text_value_2: String")
+		assert.Contains(t, source, "var text_value_2: String = str_result[\"value\"]")
+		assert.Contains(t, source, "var end_offset: int = offset + length")
+		assert.NotContains(t, source, "var text_value_3: String")
+	})
+
+	t.Run("every local parameter and loop variable across all field shapes mangles base class specs", func(t *testing.T) {
+		const kitchenSinkSchema = `syntax = "proto3";
+
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  STATUS_OK = 1;
+}
+
+message Child {
+  int32 value = 1;
+}
+
+message EmptyMsg {}
+
+message KitchenSink {
+  option (gdproto.resource) = true;
+
+  int32 count = 1;
+  sint64 signed_val = 2;
+  fixed32 fixed_val = 3;
+  float ratio = 4;
+  bool active = 5;
+  string title = 6;
+  bytes raw = 7;
+  Status status = 8;
+  Child child = 9;
+  optional int32 opt_count = 10;
+  repeated int32 packed_ids = 11;
+  repeated string tags = 12;
+  repeated bytes chunks = 13;
+  repeated Status statuses = 14;
+  repeated Child children = 15;
+  map<string, int32> str_to_int = 16;
+  map<string, string> str_to_str = 17;
+  map<string, bytes> str_to_bytes = 18;
+  map<string, Status> str_to_enum = 19;
+  map<string, Child> str_to_msg = 20;
+  map<int32, Child> int_to_msg = 21;
+  string set = 22;
+  repeated string repeated_items = 23;
+
+  oneof choice {
+    int32 oneof_int = 24;
+    string oneof_str = 25;
+    bytes oneof_bytes = 26;
+    Status oneof_status = 27;
+    Child oneof_child = 28;
+  }
+}
+
+message SetCollectionResource {
+  option (gdproto.resource) = true;
+  repeated string set = 1;
+  oneof pick {
+    int32 a = 2;
+  }
+}
+
+message SetMapResource {
+  option (gdproto.resource) = true;
+  map<string, int32> set = 1;
+  oneof pick {
+    int32 a = 2;
+  }
+}
+`
+		kitchenFile := mustParseProtoFile(t, kitchenSinkSchema, "kitchen.proto")
+		generatedFiles, err := generator.Generate(kitchenFile, "kitchen.proto", nil)
+		require.NoError(t, err)
+
+		discoveredIdentifiers := map[string]bool{}
+		for _, generated := range generatedFiles {
+			if generated.ClassName == "KitchenStatus" {
+				continue
+			}
+			parsed, parseErr := gdparser.ParseString(mustSource(t, generated))
+			require.NoError(t, parseErr)
+			gdparserast.Inspect(parsed, func(node gdparserast.Node) bool {
+				switch declaration := node.(type) {
+				case *gdparserast.VariableDeclaration:
+					if declaration.Name != "" {
+						discoveredIdentifiers[declaration.Name] = true
+					}
+				case *gdparserast.ForStatement:
+					if declaration.Variable != "" {
+						discoveredIdentifiers[declaration.Variable] = true
+					}
+				case *gdparserast.FunctionDeclaration:
+					if declaration.Name != "" {
+						discoveredIdentifiers[declaration.Name] = true
+					}
+					for index := range declaration.Parameters {
+						if name := declaration.Parameters[index].Name; name != "" {
+							discoveredIdentifiers[name] = true
+						}
+					}
+				}
+				return true
+			})
+		}
+		require.True(t, discoveredIdentifiers["end_offset"], "expected end_offset in kitchen-sink AST")
+		require.True(t, discoveredIdentifiers["skip_length_result"], "expected skip_length_result in kitchen-sink AST")
+		require.True(t, discoveredIdentifiers["entry_msg_result"], "expected entry_msg_result in kitchen-sink AST")
+
+		specs := make([]generator.BaseClassMemberSpec, 0, len(discoveredIdentifiers))
+		for identifier := range discoveredIdentifiers {
+			specs = append(specs, generator.BaseClassMemberSpec{PreferredName: identifier})
+		}
+		names, err := generator.AllocateBaseClassNamesWithSpecs(
+			[]generator.FileEntry{{File: kitchenFile, Filename: "kitchen.proto"}},
+			specs,
+		)
+		require.NoError(t, err)
+		for identifier := range discoveredIdentifiers {
+			assert.NotEqual(t, identifier, names.Resolve(identifier),
+				"identifier %q emitted in generated message AST was not mangled on base class", identifier)
+		}
+
+		minimalFile := mustParseProtoFile(t, `syntax = "proto3"; message Minimal { int32 x = 1; }`, "minimal.proto")
+		for _, fixedLocal := range []string{
+			"end_offset",
+			"skip_result",
+			"skip_length_result",
+			"byte_len",
+			"msg_len",
+			"entry_msg_data",
+			"entry_msg_result",
+			"key_msg_data",
+			"value_msg_data",
+			"enum_name",
+			"enum_value",
+			"entry_name_result",
+			"entry_field",
+			"name",
+		} {
+			minimalNames, allocErr := generator.AllocateBaseClassNamesWithSpecs(
+				[]generator.FileEntry{{File: minimalFile, Filename: "minimal.proto"}},
+				[]generator.BaseClassMemberSpec{{PreferredName: fixedLocal}},
+			)
+			require.NoError(t, allocErr)
+			assert.Equal(t, fixedLocal+"_2", minimalNames.Resolve(fixedLocal),
+				"fixed local %q must be reserved even on schemas without that field shape", fixedLocal)
+		}
 	})
 }
 
@@ -491,6 +651,64 @@ func TestBaseClassSpecAndRuntimeClassNameValidation(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("enum-only generation allows ProtoMessage and ProtoResourceMessage wrapper names", func(t *testing.T) {
+		importedWithMessages := mustParseProtoFile(t, `syntax = "proto3";
+message SharedPayload {
+  int32 id = 1;
+}`, "shared.proto")
+
+		for _, enumName := range []string{"ResourceMessage", "Message"} {
+			t.Run(enumName, func(t *testing.T) {
+				enumOnlyFile := &ast.ProtoFile{
+					Syntax: "proto3",
+					Enums: []*ast.Enum{{
+						Name: enumName,
+						Values: []*ast.EnumValue{
+							{Name: "UNSPECIFIED", Number: 0},
+						},
+					}},
+				}
+
+				files, err := generator.Generate(enumOnlyFile, "proto.proto", []generator.FileEntry{
+					{File: importedWithMessages, Filename: "shared.proto"},
+				})
+				require.NoError(t, err)
+				require.Len(t, files, 1)
+				assert.Equal(t, "Proto"+enumName, files[0].ClassName)
+				assert.Contains(t, mustSource(t, files[0]), "extends RefCounted\n")
+
+				resolver, err := generator.NewNameResolver([]generator.FileEntry{
+					{File: enumOnlyFile, Filename: "proto.proto"},
+				})
+				require.NoError(t, err)
+				resolvedClass, ok := resolver.Lookup(enumName)
+				assert.True(t, ok)
+				assert.Equal(t, "Proto"+enumName, resolvedClass)
+			})
+		}
+
+		// ProtoCoreUtils is still emitted for enum-only files, so CoreUtils must still fail.
+		coreUtilsEnumFile := mustParseProtoFile(t, `syntax = "proto3";
+enum CoreUtils {
+  CORE_UTILS_UNSPECIFIED = 0;
+}`, "proto.proto")
+		_, err := generator.Generate(coreUtilsEnumFile, "proto.proto", nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ProtoCoreUtils")
+
+		// When a message-bearing file is generated alongside an imported proto.proto
+		// enum named ResourceMessage, ProtoResourceMessage IS emitted and must fail closed.
+		resourceMessageEnumFile := mustParseProtoFile(t, `syntax = "proto3";
+enum ResourceMessage {
+  RESOURCE_MESSAGE_UNSPECIFIED = 0;
+}`, "proto.proto")
+		_, err = generator.Generate(importedWithMessages, "shared.proto", []generator.FileEntry{
+			{File: resourceMessageEnumFile, Filename: "proto.proto"},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ProtoResourceMessage")
+	})
 }
 
 func TestMangledRuntimeBaseClassesPassGodotStrictCompileAndPersistence(t *testing.T) {
@@ -505,6 +723,7 @@ message HostilePlain {
   int64 varint_value_2 = 2;
   int32 varint_size = 3;
   bool decode_varint = 4;
+  repeated int32 ids = 5;
 }
 message HostileStored {
   option (gdproto.resource) = true;
@@ -526,7 +745,16 @@ message HostileLegacyOneofStored {
 `
 	file := mustParseProtoFile(t, schema, "hostile.proto")
 	entries := []generator.FileEntry{{File: file, Filename: "hostile.proto"}}
-	specs := sampleVarintBaseClassSpecs()
+	specs := append(sampleVarintBaseClassSpecs(), generator.BaseClassMemberSpec{
+		PreferredName: "end_offset",
+		Build: func(names generator.BaseClassNames) gdast.Node {
+			return gdast.VarDeclaration{
+				Name:         names.Resolve("end_offset"),
+				TypeHint:     "int",
+				InitialValue: gdast.Lit(0),
+			}
+		},
+	})
 
 	files, names, err := generator.GenerateWithBaseClassSpecs(
 		file,
@@ -539,6 +767,7 @@ message HostileLegacyOneofStored {
 	require.Equal(t, "_varint_value_3", names.Resolve("_varint_value"))
 	require.Equal(t, "_varint_size_2", names.Resolve("_varint_size"))
 	require.Equal(t, "_decode_varint_2", names.Resolve("_decode_varint"))
+	require.Equal(t, "end_offset_2", names.Resolve("end_offset"))
 
 	baseClasses, err := generator.GenerateRuntimeBaseClassesWithSpecs(entries, specs)
 	require.NoError(t, err)

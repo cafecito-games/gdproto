@@ -77,7 +77,7 @@ func GenerateWithBaseClassSpecs(
 	entries := make([]FileEntry, 0, 1+len(imports))
 	entries = append(entries, FileEntry{File: file, Filename: sourceName})
 	entries = append(entries, imports...)
-	resolver, err := NewNameResolver(entries)
+	resolver, err := newNameResolver(entries, HasMessages(file))
 	if err != nil {
 		return nil, BaseClassNames{}, err
 	}
