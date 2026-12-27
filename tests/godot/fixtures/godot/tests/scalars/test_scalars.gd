@@ -247,3 +247,48 @@ func test_varint_width_and_zigzag_boundaries_round_trip():
 	expect_equal(decoded_large.from_bytes(large_payload_message.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
 	expect_equal(decoded_large.get_v_string(), long_string)
 	expect_equal(decoded_large.get_v_bytes(), long_bytes)
+
+
+func test_text_format_escaping_unescaping_and_number_digit_boundaries():
+	# Clean strings take the zero-copy fast path while escaped strings preserve all escapes.
+	expect_equal(ProtoCoreUtils.escape_string_text_format("plain_identifier_123"), "plain_identifier_123")
+	expect_equal(ProtoCoreUtils.unescape_string_text_format("plain_identifier_123"), "plain_identifier_123")
+
+	var tricky_string := "line1\nline2\r\t\"quoted\"\\slash" + char(0x07) + "héllo"
+	var escaped := ProtoCoreUtils.escape_string_text_format(tricky_string)
+	expect_equal(ProtoCoreUtils.unescape_string_text_format(escaped), tricky_string)
+
+	var parsed_literal: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal('"' + escaped + '" rest', 0)
+	expect_equal(parsed_literal["value"], tricky_string)
+	expect_equal(parsed_literal["pos"], escaped.length() + 2)
+
+	# 18-digit and 19-digit signed integers exercise both direct accumulation and substring fallback.
+	for int64_boundary in [
+		0,
+		999999999999999999,
+		-999999999999999999,
+		1000000000000000000,
+		-1000000000000000000,
+		9223372036854775807,
+		-9223372036854775808,
+	]:
+		var msg := ScalarsAllScalars.new()
+		msg.set_v_int64(int64_boundary)
+		var decoded := ScalarsAllScalars.new()
+		expect_equal(decoded.from_text(msg.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+		expect_equal(decoded.get_v_int64(), int64_boundary)
+
+	# Special floats (inf, -inf, nan) and brace matching round-trip cleanly.
+	for special_float in [INF, -INF]:
+		var float_msg := ScalarsAllScalars.new()
+		float_msg.set_v_double(special_float)
+		var decoded_float := ScalarsAllScalars.new()
+		expect_equal(decoded_float.from_text(float_msg.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+		expect_equal(decoded_float.get_v_double(), special_float)
+	var nan_msg := ScalarsAllScalars.new()
+	nan_msg.set_v_double(NAN)
+	var decoded_nan := ScalarsAllScalars.new()
+	expect_equal(decoded_nan.from_text(nan_msg.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(is_nan(decoded_nan.get_v_double()), true)
+	expect_equal(ProtoCoreUtils.find_matching_brace("a { b { c } } } tail", 0), 14)
+	expect_equal(ProtoCoreUtils.find_matching_brace('label: "quoted } \\" } brace" # comment }\n} tail', 0), 41)

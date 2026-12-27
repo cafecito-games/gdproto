@@ -8,6 +8,8 @@ import "google/protobuf/timestamp.proto";
 message RangeCollidingChild {
   int32 from_bytes_range = 1;
   string from_bytes_range_2 = 2;
+  int32 to_bytes_into = 3;
+  string to_bytes_into_2 = 4;
 }
 
 message PlainColliding {
@@ -55,9 +57,22 @@ message EnumShadowColliding {
   enum entry_end {
     ENTRY_END_UNSPECIFIED = 0;
   }
+  enum entry_tag {
+    ENTRY_TAG_UNSPECIFIED = 0;
+  }
+  enum raw_byte {
+    RAW_BYTE_UNSPECIFIED = 0;
+  }
+  enum result {
+    RESULT_UNSPECIFIED = 0;
+  }
+  enum msg_offset {
+    MSG_OFFSET_UNSPECIFIED = 0;
+  }
 
   int32 ticks = 1;
   map<string, int32> weights = 2;
+  RangeCollidingChild child = 3;
 }
 
 message EmptyEnumShadowColliding {
@@ -69,5 +84,8 @@ message EmptyEnumShadowColliding {
   }
   enum _end {
     EMPTY_END_UNSPECIFIED = 0;
+  }
+  enum _result {
+    EMPTY_RESULT_UNSPECIFIED = 0;
   }
 }

@@ -236,9 +236,12 @@ message AllTypes {
 		assert.NotContains(t, rendered, forbidden)
 	}
 
-	toBytesBody := extractFunctionBody(t, rendered, "func to_bytes() -> PackedByteArray:")
-	assert.Contains(t, toBytesBody, "var arm_value: PackedByteArray = get_bytes_arm()")
-	assert.Contains(t, toBytesBody, "var arm_value: AllTypesSubPayload = get_message_arm()\n\t\t\tif arm_value != null:")
+	toBytesDelegation := extractFunctionBody(t, rendered, "func to_bytes() -> PackedByteArray:")
+	assert.Contains(t, toBytesDelegation, "\t_to_bytes_into(result)\n\treturn result")
+
+	toBytesIntoBody := extractFunctionBody(t, rendered, "func _to_bytes_into(result: PackedByteArray) -> void:")
+	assert.Contains(t, toBytesIntoBody, "var arm_value: PackedByteArray = get_bytes_arm()")
+	assert.Contains(t, toBytesIntoBody, "var arm_value: AllTypesSubPayload = get_message_arm()\n\t\t\tif arm_value != null:\n\t\t\t\tvar msg_offset: int = ProtoCoreUtils.begin_length_delimited(result, 146)\n\t\t\t\tarm_value._to_bytes_into(result)\n\t\t\t\tProtoCoreUtils.end_length_delimited(result, msg_offset)")
 
 	toTextBody := extractFunctionBody(t, rendered, "func to_text(indent_level: int = 0) -> String:")
 	assert.Contains(t, toTextBody, "var arm_value: AllTypesTopMode.TopMode = get_top_enum_arm()")
@@ -287,14 +290,14 @@ message AllDecode {
 		transition string
 		assignment string
 	}{
-		{"_select_choice_2(ChoiceOneOf.INT_ARM)", "_choice_storage = gdproto_varint_value"},
-		{"_select_choice_2(ChoiceOneOf.SINT_ARM)", "_choice_storage = gdproto_varint_value >> 1 ^ -(gdproto_varint_value & 0x1)"},
+		{"_select_choice_2(ChoiceOneOf.INT_ARM)", "_choice_storage = raw_byte"},
+		{"_select_choice_2(ChoiceOneOf.SINT_ARM)", "_choice_storage = raw_byte >> 1 ^ -(raw_byte & 0x1)"},
 		{"_select_choice_2(ChoiceOneOf.FIXED_ARM)", "_choice_storage = data.decode_u32(offset)"},
 		{"_select_choice_2(ChoiceOneOf.FLOAT_ARM)", "_choice_storage = data.decode_float(offset)"},
-		{"_select_choice_2(ChoiceOneOf.BOOL_ARM)", "_choice_storage = gdproto_varint_value != 0"},
+		{"_select_choice_2(ChoiceOneOf.BOOL_ARM)", "_choice_storage = raw_byte != 0"},
 		{"_select_choice_2(ChoiceOneOf.STRING_ARM)", "_choice_storage = ProtoCoreUtils.decode_string(data, offset, length)"},
 		{"_select_choice_2(ChoiceOneOf.BYTES_ARM)", "_choice_storage = data.slice(offset, offset + length)"},
-		{"_select_choice_2(ChoiceOneOf.ENUM_ARM)", "_choice_storage = gdproto_varint_value as AllDecodeTopMode.TopMode"},
+		{"_select_choice_2(ChoiceOneOf.ENUM_ARM)", "_choice_storage = raw_byte as AllDecodeTopMode.TopMode"},
 		{"_select_choice_2(ChoiceOneOf.MESSAGE_ARM)", "_choice_storage = msg_item"},
 	} {
 		wantSequence := pair.transition + "\n\t\t\t\t" + pair.assignment

@@ -23,25 +23,71 @@ type IfStatement struct {
 
 // ToGDScript renders the if/elif/else chain at the requested indentation.
 func (i IfStatement) ToGDScript(level int) string {
-	pad := indent(level)
-	var lines []string
-	lines = append(lines, pad+"if "+i.Condition.ToGDScript(0)+":")
-	for _, s := range i.Body {
-		lines = append(lines, s.ToGDScript(level+1))
+	var builder strings.Builder
+	i.writeGDScript(&builder, level)
+	return builder.String()
+}
+
+func (i IfStatement) writeGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("if ")
+	writeNode(builder, i.Condition, 0)
+	builder.WriteByte(':')
+	for _, statement := range i.Body {
+		builder.WriteByte('\n')
+		writeNode(builder, statement, level+1)
 	}
-	for _, eb := range i.ElifBranches {
-		lines = append(lines, pad+"elif "+eb.Condition.ToGDScript(0)+":")
-		for _, s := range eb.Body {
-			lines = append(lines, s.ToGDScript(level+1))
+	for _, branch := range i.ElifBranches {
+		builder.WriteByte('\n')
+		writeIndent(builder, level)
+		builder.WriteString("elif ")
+		writeNode(builder, branch.Condition, 0)
+		builder.WriteByte(':')
+		for _, statement := range branch.Body {
+			builder.WriteByte('\n')
+			writeNode(builder, statement, level+1)
 		}
 	}
 	if i.ElseBody != nil {
-		lines = append(lines, pad+"else:")
-		for _, s := range i.ElseBody {
-			lines = append(lines, s.ToGDScript(level+1))
+		builder.WriteByte('\n')
+		writeIndent(builder, level)
+		builder.WriteString("else:")
+		for _, statement := range i.ElseBody {
+			builder.WriteByte('\n')
+			writeNode(builder, statement, level+1)
 		}
 	}
-	return strings.Join(lines, "\n")
+}
+
+func (i IfStatement) writeCanonicalGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("if ")
+	writeNode(builder, i.Condition, 0)
+	builder.WriteByte(':')
+	for _, statement := range i.Body {
+		builder.WriteByte('\n')
+		writeCanonicalNode(builder, statement, level+1)
+	}
+	for _, branch := range i.ElifBranches {
+		builder.WriteByte('\n')
+		writeIndent(builder, level)
+		builder.WriteString("elif ")
+		writeNode(builder, branch.Condition, 0)
+		builder.WriteByte(':')
+		for _, statement := range branch.Body {
+			builder.WriteByte('\n')
+			writeCanonicalNode(builder, statement, level+1)
+		}
+	}
+	if i.ElseBody != nil {
+		builder.WriteByte('\n')
+		writeIndent(builder, level)
+		builder.WriteString("else:")
+		for _, statement := range i.ElseBody {
+			builder.WriteByte('\n')
+			writeCanonicalNode(builder, statement, level+1)
+		}
+	}
 }
 
 func (IfStatement) statement() {}
@@ -55,16 +101,43 @@ type WhileStatement struct {
 
 // ToGDScript renders the while loop at the requested indentation.
 func (w WhileStatement) ToGDScript(level int) string {
-	pad := indent(level)
-	lines := []string{pad + "while " + w.Condition.ToGDScript(0) + ":"}
+	var builder strings.Builder
+	w.writeGDScript(&builder, level)
+	return builder.String()
+}
+
+func (w WhileStatement) writeGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("while ")
+	writeNode(builder, w.Condition, 0)
+	builder.WriteByte(':')
 	if len(w.Body) == 0 {
-		lines = append(lines, indent(level+1)+"pass")
-	} else {
-		for _, s := range w.Body {
-			lines = append(lines, s.ToGDScript(level+1))
-		}
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString("pass")
+		return
 	}
-	return strings.Join(lines, "\n")
+	for _, statement := range w.Body {
+		builder.WriteByte('\n')
+		writeNode(builder, statement, level+1)
+	}
+}
+
+func (w WhileStatement) writeCanonicalGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("while ")
+	writeNode(builder, w.Condition, 0)
+	builder.WriteByte(':')
+	if len(w.Body) == 0 {
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString("pass")
+		return
+	}
+	for _, statement := range w.Body {
+		builder.WriteByte('\n')
+		writeCanonicalNode(builder, statement, level+1)
+	}
 }
 
 func (WhileStatement) statement() {}
@@ -81,22 +154,55 @@ type ForStatement struct {
 
 // ToGDScript renders the for loop at the requested indentation.
 func (f ForStatement) ToGDScript(level int) string {
-	pad := indent(level)
-	var varDeclaration string
+	var builder strings.Builder
+	f.writeGDScript(&builder, level)
+	return builder.String()
+}
+
+func (f ForStatement) writeGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("for ")
+	builder.WriteString(f.Variable)
 	if f.TypeHint != "" {
-		varDeclaration = f.Variable + ": " + f.TypeHint
-	} else {
-		varDeclaration = f.Variable
+		builder.WriteString(": ")
+		builder.WriteString(f.TypeHint)
 	}
-	lines := []string{pad + "for " + varDeclaration + " in " + f.Iterable.ToGDScript(0) + ":"}
+	builder.WriteString(" in ")
+	writeNode(builder, f.Iterable, 0)
+	builder.WriteByte(':')
 	if len(f.Body) == 0 {
-		lines = append(lines, indent(level+1)+"pass")
-	} else {
-		for _, s := range f.Body {
-			lines = append(lines, s.ToGDScript(level+1))
-		}
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString("pass")
+		return
 	}
-	return strings.Join(lines, "\n")
+	for _, statement := range f.Body {
+		builder.WriteByte('\n')
+		writeNode(builder, statement, level+1)
+	}
+}
+
+func (f ForStatement) writeCanonicalGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("for ")
+	builder.WriteString(f.Variable)
+	if f.TypeHint != "" {
+		builder.WriteString(": ")
+		builder.WriteString(f.TypeHint)
+	}
+	builder.WriteString(" in ")
+	writeNode(builder, f.Iterable, 0)
+	builder.WriteByte(':')
+	if len(f.Body) == 0 {
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString("pass")
+		return
+	}
+	for _, statement := range f.Body {
+		builder.WriteByte('\n')
+		writeCanonicalNode(builder, statement, level+1)
+	}
 }
 
 func (ForStatement) statement() {}
@@ -113,31 +219,65 @@ type MatchCase struct {
 
 // ToGDScript renders the case header and its body at the requested indentation.
 func (c MatchCase) ToGDScript(level int) string {
-	pad := indent(level)
-	var patternString string
-	switch p := c.Pattern.(type) {
+	var builder strings.Builder
+	c.writeGDScript(&builder, level)
+	return builder.String()
+}
+
+func (c MatchCase) writeGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	switch pattern := c.Pattern.(type) {
 	case string:
-		patternString = p
+		builder.WriteString(pattern)
 	case Expression:
-		patternString = p.ToGDScript(0)
+		writeNode(builder, pattern, 0)
 	default:
-		patternString = fmt.Sprint(p)
+		_, _ = fmt.Fprint(builder, pattern)
 	}
-	var header string
 	if c.Comment != "" {
-		header = pad + patternString + ":  # " + c.Comment
+		builder.WriteString(":  # ")
+		builder.WriteString(c.Comment)
 	} else {
-		header = pad + patternString + ":"
+		builder.WriteByte(':')
 	}
-	lines := []string{header}
 	if len(c.Body) == 0 {
-		lines = append(lines, indent(level+1)+"pass")
-	} else {
-		for _, s := range c.Body {
-			lines = append(lines, s.ToGDScript(level+1))
-		}
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString("pass")
+		return
 	}
-	return strings.Join(lines, "\n")
+	for _, statement := range c.Body {
+		builder.WriteByte('\n')
+		writeNode(builder, statement, level+1)
+	}
+}
+
+func (c MatchCase) writeCanonicalGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	switch pattern := c.Pattern.(type) {
+	case string:
+		builder.WriteString(pattern)
+	case Expression:
+		writeNode(builder, pattern, 0)
+	default:
+		_, _ = fmt.Fprint(builder, pattern)
+	}
+	if c.Comment != "" {
+		builder.WriteString(":  # ")
+		builder.WriteString(c.Comment)
+	} else {
+		builder.WriteByte(':')
+	}
+	if len(c.Body) == 0 {
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString("pass")
+		return
+	}
+	for _, statement := range c.Body {
+		builder.WriteByte('\n')
+		writeCanonicalNode(builder, statement, level+1)
+	}
 }
 
 // MatchStatement renders a GDScript `match` block with one case per entry.
@@ -148,12 +288,31 @@ type MatchStatement struct {
 
 // ToGDScript renders the match expression and all of its cases.
 func (m MatchStatement) ToGDScript(level int) string {
-	pad := indent(level)
-	lines := []string{pad + "match " + m.Expression.ToGDScript(0) + ":"}
-	for _, c := range m.Cases {
-		lines = append(lines, c.ToGDScript(level+1))
+	var builder strings.Builder
+	m.writeGDScript(&builder, level)
+	return builder.String()
+}
+
+func (m MatchStatement) writeGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("match ")
+	writeNode(builder, m.Expression, 0)
+	builder.WriteByte(':')
+	for index := range m.Cases {
+		builder.WriteByte('\n')
+		m.Cases[index].writeGDScript(builder, level+1)
 	}
-	return strings.Join(lines, "\n")
+}
+
+func (m MatchStatement) writeCanonicalGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("match ")
+	writeNode(builder, m.Expression, 0)
+	builder.WriteByte(':')
+	for index := range m.Cases {
+		builder.WriteByte('\n')
+		m.Cases[index].writeCanonicalGDScript(builder, level+1)
+	}
 }
 
 func (MatchStatement) statement() {}

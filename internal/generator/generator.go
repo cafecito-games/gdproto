@@ -30,7 +30,7 @@ type GeneratedFile struct {
 // rendered source does not parse, which means the generator produced
 // malformed GDScript.
 func (gf GeneratedFile) Source() (string, error) {
-	return Canonicalize(gf.Filename, gf.Class.ToGDScript(0))
+	return Canonicalize(gf.Filename, gf.Class.RenderCanonical())
 }
 
 // Generate produces one GeneratedFile per top-level enum and per message
@@ -127,26 +127,14 @@ func newGeneratorWithIndex(
 	declarations *declarationIndex,
 ) *generator {
 	return &generator{
-		file:                  file,
-		sourceName:            sourceName,
-		prefix:                prefix,
-		options:               options,
-		baseClassNames:        baseClassNames,
-		resolver:              resolver,
-		declarations:          declarations,
-		fieldResolutions:      map[*ast.Field]typeResolution{},
-		mapValueResolutions:   map[*ast.MapField]typeResolution{},
-		fieldStorageNames:     map[*ast.Field]string{},
-		mapStorageNames:       map[*ast.MapField]string{},
-		presenceNames:         map[*ast.Field]string{},
-		oneofTrackingNames:    map[*ast.Oneof]string{},
-		oneofStorageNames:     map[*ast.Oneof]string{},
-		oneofHelperNames:      map[*ast.Oneof]string{},
-		legacyOneofNames:      map[*ast.Message]string{},
-		oneofSetterNames:      map[*ast.Oneof]string{},
-		oneofLegacyStoreNames: map[*ast.Oneof]string{},
-		oneofLegacyClearNames: map[*ast.Oneof]string{},
-		fromBytesRangeNames:   map[*ast.Message]string{},
+		file:             file,
+		sourceName:       sourceName,
+		prefix:           prefix,
+		options:          options,
+		baseClassNames:   baseClassNames,
+		resolver:         resolver,
+		declarations:     declarations,
+		fieldResolutions: make(map[*ast.Field]typeResolution),
 	}
 }
 
@@ -161,6 +149,7 @@ type generator struct {
 	oneofSetterNames      map[*ast.Oneof]string
 	oneofLegacyStoreNames map[*ast.Oneof]string
 	oneofLegacyClearNames map[*ast.Oneof]string
+	toBytesIntoNames      map[*ast.Message]string
 	fromBytesRangeNames   map[*ast.Message]string
 	file                  *ast.ProtoFile
 	sourceName            string

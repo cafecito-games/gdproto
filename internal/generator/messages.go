@@ -49,9 +49,8 @@ func (g *generator) generateMessageFiles(m *ast.Message, classChain, protoChain 
 func (g *generator) generateMessageClass(m *ast.Message, className string) *gdast.ClassDefinition {
 	resource := g.isResourceMessage(m)
 	accessorNames := g.allocateAccessorNames(m, resource)
-	g.allocateMessageNames(m, resource, accessorNames)
-	declarationNamespace := g.messageDeclarationNamespace(m, resource, accessorNames)
-	for _, nativeMethod := range sortedNativeMethods() {
+	declarationNamespace := g.allocateMessageNames(m, resource, accessorNames)
+	for nativeMethod := range resourceNativeMethods {
 		declarationNamespace[nativeMethod] = true
 	}
 	for _, baseMember := range g.baseClassNames.allocatedIdentifiers() {
@@ -129,15 +128,17 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		}
 	}
 
+	intoMethodName := g.toBytesIntoName(m)
 	rangeMethodName := g.fromBytesRangeName(m)
 	serialization := []gdast.Node{
 		gdast.Comment{Text: "Serialization"},
-		g.generateToBytes(m, accessorNames, declarationNamespace),
+		g.generateToBytes(m, intoMethodName, declarationNamespace),
+		g.generateToBytesInto(m, intoMethodName, accessorNames, declarationNamespace),
 		g.generateFromBytes(rangeMethodName),
 		g.generateFromBytesRange(m, rangeMethodName, declarationNamespace),
 	}
 	if g.options.EmitTextFormat {
-		bytesLocals := g.allocateFromTextBytesLocals(m, resource, accessorNames)
+		bytesLocals := g.allocateFromTextBytesLocals(m, declarationNamespace)
 		serialization = append(serialization,
 			g.generateToText(m, accessorNames, declarationNamespace),
 			g.generateFromText(m, declarationNamespace, bytesLocals),

@@ -9,6 +9,7 @@ import (
 
 const (
 	resourceOptionKey           = "(gdproto.resource)"
+	preferredToBytesIntoName    = "_to_bytes_into"
 	preferredFromBytesRangeName = "_from_bytes_range"
 )
 
@@ -315,6 +316,7 @@ func (g *generator) messageDeclarationNamespace(
 	if resource && len(message.Oneofs) > 0 {
 		used[g.legacyOneofVar(message)] = true
 	}
+	used[g.toBytesIntoName(message)] = true
 	used[g.fromBytesRangeName(message)] = true
 	return used
 }
@@ -330,7 +332,9 @@ type synthesizedMessageNames struct {
 	oneofSetterNames      map[*ast.Oneof]string
 	oneofLegacyStoreNames map[*ast.Oneof]string
 	oneofLegacyClearNames map[*ast.Oneof]string
+	toBytesIntoName       string
 	fromBytesRangeName    string
+	declarationNamespace  map[string]bool
 }
 
 func (g *generator) computeSynthesizedMessageNames(
@@ -352,6 +356,7 @@ func (g *generator) computeSynthesizedMessageNames(
 	}
 
 	preferredSynthesized := map[string]bool{
+		preferredToBytesIntoName:    true,
 		preferredFromBytesRangeName: true,
 	}
 	for _, field := range message.Fields {
@@ -390,25 +395,21 @@ func (g *generator) computeSynthesizedMessageNames(
 		return candidate
 	}
 
-	result := synthesizedMessageNames{
-		fieldStorageNames:     map[*ast.Field]string{},
-		mapStorageNames:       map[*ast.MapField]string{},
-		presenceNames:         map[*ast.Field]string{},
-		oneofTrackingNames:    map[*ast.Oneof]string{},
-		oneofStorageNames:     map[*ast.Oneof]string{},
-		oneofHelperNames:      map[*ast.Oneof]string{},
-		oneofSetterNames:      map[*ast.Oneof]string{},
-		oneofLegacyStoreNames: map[*ast.Oneof]string{},
-		oneofLegacyClearNames: map[*ast.Oneof]string{},
-	}
+	var result synthesizedMessageNames
 
 	for _, field := range message.Fields {
 		if requiresRelocatedSetBackingVar(message, resource, field.Name) {
+			if result.fieldStorageNames == nil {
+				result.fieldStorageNames = make(map[*ast.Field]string)
+			}
 			result.fieldStorageNames[field] = claimSynthesizedName("_set")
 		}
 	}
 	for _, mapField := range message.Maps {
 		if requiresRelocatedSetBackingVar(message, resource, mapField.Name) {
+			if result.mapStorageNames == nil {
+				result.mapStorageNames = make(map[*ast.MapField]string)
+			}
 			result.mapStorageNames[mapField] = claimSynthesizedName("_set")
 		}
 	}
@@ -416,7 +417,15 @@ func (g *generator) computeSynthesizedMessageNames(
 		if !tracksScalarPresence(field) {
 			continue
 		}
+		if result.presenceNames == nil {
+			result.presenceNames = make(map[*ast.Field]string)
+		}
 		result.presenceNames[field] = claimSynthesizedName("_has_" + field.Name)
+	}
+	if len(message.Oneofs) > 0 {
+		result.oneofTrackingNames = make(map[*ast.Oneof]string, len(message.Oneofs))
+		result.oneofStorageNames = make(map[*ast.Oneof]string, len(message.Oneofs))
+		result.oneofHelperNames = make(map[*ast.Oneof]string, len(message.Oneofs))
 	}
 	for _, oneof := range message.Oneofs {
 		if oneof.Name == "" {
@@ -438,6 +447,9 @@ func (g *generator) computeSynthesizedMessageNames(
 	}
 	if resource && len(message.Oneofs) > 0 {
 		result.legacyOneofName = claimSynthesizedName(legacyOneofStoragePreferredName)
+		result.oneofSetterNames = make(map[*ast.Oneof]string, len(message.Oneofs))
+		result.oneofLegacyStoreNames = make(map[*ast.Oneof]string, len(message.Oneofs))
+		result.oneofLegacyClearNames = make(map[*ast.Oneof]string, len(message.Oneofs))
 		for _, oneof := range message.Oneofs {
 			if oneof.Name == "" {
 				continue
@@ -446,6 +458,45 @@ func (g *generator) computeSynthesizedMessageNames(
 			result.oneofLegacyStoreNames[oneof] = claimSynthesizedName(oneofLegacyStorePreferredName(oneof.Name))
 			result.oneofLegacyClearNames[oneof] = claimSynthesizedName(oneofLegacyClearPreferredName(oneof.Name))
 		}
+	}
+
+	declarationNamespace := make(map[string]bool, len(used)+8)
+	for identifier, active := range used {
+		if active {
+			declarationNamespace[identifier] = true
+		}
+	}
+	if !g.options.EmitTextFormat {
+		for _, field := range g.collectEnumFields(message) {
+			delete(declarationNamespace, "_get_enum_name_"+field.Name)
+			delete(declarationNamespace, "_parse_enum_value_"+field.Name)
+		}
+	}
+	if resource {
+		// Unreserve non-declared legacy `_<arm>` names in declarationNamespace when
+		// `!g.options.EmitTextFormat` or for method local allocation parity with
+		// messageDeclarationNamespace, which only includes actual class declarations.
+		for _, oneof := range message.Oneofs {
+			for _, field := range oneof.Fields {
+				if "_"+field.Name != result.oneofTrackingNames[oneof] &&
+					"_"+field.Name != result.oneofStorageNames[oneof] {
+					delete(declarationNamespace, "_"+field.Name)
+				}
+			}
+		}
+		for _, field := range message.Fields {
+			declarationNamespace[result.fieldStorageNames[field]] = true
+			if result.fieldStorageNames[field] == "" {
+				declarationNamespace["_"+field.Name] = true
+			}
+		}
+		for _, mapField := range message.Maps {
+			declarationNamespace[result.mapStorageNames[mapField]] = true
+			if result.mapStorageNames[mapField] == "" {
+				declarationNamespace["_"+mapField.Name] = true
+			}
+		}
+		delete(declarationNamespace, "")
 	}
 
 	for nativeMethod := range resourceNativeMethods {
@@ -468,7 +519,11 @@ func (g *generator) computeSynthesizedMessageNames(
 			}
 		}
 	}
+	result.toBytesIntoName = claimSynthesizedName(preferredToBytesIntoName)
 	result.fromBytesRangeName = claimSynthesizedName(preferredFromBytesRangeName)
+	declarationNamespace[result.toBytesIntoName] = true
+	declarationNamespace[result.fromBytesRangeName] = true
+	result.declarationNamespace = declarationNamespace
 	return result
 }
 
@@ -481,7 +536,7 @@ func (g *generator) allocateMessageNames(
 	message *ast.Message,
 	resource bool,
 	accessors accessorNames,
-) {
+) map[string]bool {
 	for _, nestedEnum := range message.NestedEnums {
 		if g.baseClassNames.Contains(nestedEnum.Name) {
 			g.recordError(fmt.Errorf(
@@ -556,37 +611,119 @@ func (g *generator) allocateMessageNames(
 	}
 
 	computed := g.computeSynthesizedMessageNames(message, resource, accessors)
-	for field, name := range computed.fieldStorageNames {
-		g.fieldStorageNames[field] = name
+	if len(computed.fieldStorageNames) > 0 {
+		if g.fieldStorageNames == nil {
+			g.fieldStorageNames = make(map[*ast.Field]string, len(computed.fieldStorageNames))
+		}
+		for field, name := range computed.fieldStorageNames {
+			g.fieldStorageNames[field] = name
+		}
 	}
-	for mapField, name := range computed.mapStorageNames {
-		g.mapStorageNames[mapField] = name
+	if len(computed.mapStorageNames) > 0 {
+		if g.mapStorageNames == nil {
+			g.mapStorageNames = make(map[*ast.MapField]string, len(computed.mapStorageNames))
+		}
+		for mapField, name := range computed.mapStorageNames {
+			g.mapStorageNames[mapField] = name
+		}
 	}
-	for field, name := range computed.presenceNames {
-		g.presenceNames[field] = name
+	if len(computed.presenceNames) > 0 {
+		if g.presenceNames == nil {
+			g.presenceNames = make(map[*ast.Field]string, len(computed.presenceNames))
+		}
+		for field, name := range computed.presenceNames {
+			g.presenceNames[field] = name
+		}
 	}
-	for oneof, name := range computed.oneofTrackingNames {
-		g.oneofTrackingNames[oneof] = name
+	if len(computed.oneofTrackingNames) > 0 {
+		if g.oneofTrackingNames == nil {
+			g.oneofTrackingNames = make(map[*ast.Oneof]string, len(computed.oneofTrackingNames))
+		}
+		for oneof, name := range computed.oneofTrackingNames {
+			g.oneofTrackingNames[oneof] = name
+		}
 	}
-	for oneof, name := range computed.oneofStorageNames {
-		g.oneofStorageNames[oneof] = name
+	if len(computed.oneofStorageNames) > 0 {
+		if g.oneofStorageNames == nil {
+			g.oneofStorageNames = make(map[*ast.Oneof]string, len(computed.oneofStorageNames))
+		}
+		for oneof, name := range computed.oneofStorageNames {
+			g.oneofStorageNames[oneof] = name
+		}
 	}
-	for oneof, name := range computed.oneofHelperNames {
-		g.oneofHelperNames[oneof] = name
+	if len(computed.oneofHelperNames) > 0 {
+		if g.oneofHelperNames == nil {
+			g.oneofHelperNames = make(map[*ast.Oneof]string, len(computed.oneofHelperNames))
+		}
+		for oneof, name := range computed.oneofHelperNames {
+			g.oneofHelperNames[oneof] = name
+		}
 	}
 	if computed.legacyOneofName != "" {
+		if g.legacyOneofNames == nil {
+			g.legacyOneofNames = make(map[*ast.Message]string)
+		}
 		g.legacyOneofNames[message] = computed.legacyOneofName
 	}
-	for oneof, name := range computed.oneofSetterNames {
-		g.oneofSetterNames[oneof] = name
+	if len(computed.oneofSetterNames) > 0 {
+		if g.oneofSetterNames == nil {
+			g.oneofSetterNames = make(map[*ast.Oneof]string, len(computed.oneofSetterNames))
+		}
+		for oneof, name := range computed.oneofSetterNames {
+			g.oneofSetterNames[oneof] = name
+		}
 	}
-	for oneof, name := range computed.oneofLegacyStoreNames {
-		g.oneofLegacyStoreNames[oneof] = name
+	if len(computed.oneofLegacyStoreNames) > 0 {
+		if g.oneofLegacyStoreNames == nil {
+			g.oneofLegacyStoreNames = make(map[*ast.Oneof]string, len(computed.oneofLegacyStoreNames))
+		}
+		for oneof, name := range computed.oneofLegacyStoreNames {
+			g.oneofLegacyStoreNames[oneof] = name
+		}
 	}
-	for oneof, name := range computed.oneofLegacyClearNames {
-		g.oneofLegacyClearNames[oneof] = name
+	if len(computed.oneofLegacyClearNames) > 0 {
+		if g.oneofLegacyClearNames == nil {
+			g.oneofLegacyClearNames = make(map[*ast.Oneof]string, len(computed.oneofLegacyClearNames))
+		}
+		for oneof, name := range computed.oneofLegacyClearNames {
+			g.oneofLegacyClearNames[oneof] = name
+		}
+	}
+	if g.toBytesIntoNames == nil {
+		g.toBytesIntoNames = make(map[*ast.Message]string)
+	}
+	g.toBytesIntoNames[message] = computed.toBytesIntoName
+	if g.fromBytesRangeNames == nil {
+		g.fromBytesRangeNames = make(map[*ast.Message]string)
 	}
 	g.fromBytesRangeNames[message] = computed.fromBytesRangeName
+	return computed.declarationNamespace
+}
+
+// toBytesIntoName returns the deterministic private in-place serialization entry
+// point identifier for message. Because it derives solely from message's own
+// declaration namespace and allocated base-class members, parent and child
+// encoders always agree on the child's entry point across forward references,
+// imported files, and separate generation passes.
+func (g *generator) toBytesIntoName(message *ast.Message) string {
+	if message == nil {
+		return preferredToBytesIntoName
+	}
+	if allocated, ok := g.toBytesIntoNames[message]; ok && allocated != "" {
+		return allocated
+	}
+	resource, _ := message.Options[resourceOptionKey].(bool)
+	accessors := g.allocateAccessorNames(message, resource)
+	computed := g.computeSynthesizedMessageNames(message, resource, accessors)
+	if g.toBytesIntoNames == nil {
+		g.toBytesIntoNames = make(map[*ast.Message]string)
+	}
+	g.toBytesIntoNames[message] = computed.toBytesIntoName
+	if g.fromBytesRangeNames == nil {
+		g.fromBytesRangeNames = make(map[*ast.Message]string)
+	}
+	g.fromBytesRangeNames[message] = computed.fromBytesRangeName
+	return computed.toBytesIntoName
 }
 
 // fromBytesRangeName returns the deterministic private range-decoding entry
@@ -604,6 +741,9 @@ func (g *generator) fromBytesRangeName(message *ast.Message) string {
 	resource, _ := message.Options[resourceOptionKey].(bool)
 	accessors := g.allocateAccessorNames(message, resource)
 	computed := g.computeSynthesizedMessageNames(message, resource, accessors)
+	if g.fromBytesRangeNames == nil {
+		g.fromBytesRangeNames = make(map[*ast.Message]string)
+	}
 	g.fromBytesRangeNames[message] = computed.fromBytesRangeName
 	return computed.fromBytesRangeName
 }

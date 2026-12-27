@@ -49,11 +49,13 @@ var reservedGeneratedMethodLocals = []string{
 	"_data",
 	"_end",
 	"_indent_level",
+	"_result",
 	"_start",
 	"_text",
 	"all_staged",
 	"arm_case",
 	"arm_value",
+	"brace_code",
 	"byte_len",
 	"current_byte",
 	"data",
@@ -95,9 +97,11 @@ var reservedGeneratedMethodLocals = []string{
 	"map_key",
 	"map_value",
 	"msg_data",
+	"msg_end",
 	"msg_instance",
 	"msg_item",
 	"msg_len",
+	"msg_offset",
 	"msg_result",
 	"msg_start",
 	"msg_text",
@@ -110,6 +114,7 @@ var reservedGeneratedMethodLocals = []string{
 	"parts",
 	"pos",
 	"property",
+	"raw_byte",
 	"result",
 	"shift",
 	"size",
@@ -307,8 +312,9 @@ func hasMessagesInEntries(entries []FileEntry) bool {
 // BaseClassNames maps each preferred base-class member or method identifier to
 // the identifier allocated for ProtoMessage and ProtoResourceMessage.
 type BaseClassNames struct {
-	allocated    map[string]string
-	allocatedSet map[string]struct{}
+	allocated     map[string]string
+	allocatedSet  map[string]struct{}
+	allocatedList []string
 }
 
 // Resolve returns the allocated identifier for preferred, or preferred
@@ -331,15 +337,7 @@ func (names BaseClassNames) Contains(identifier string) bool {
 // order so per-message member and local allocators can avoid colliding with or
 // shadowing them.
 func (names BaseClassNames) allocatedIdentifiers() []string {
-	if len(names.allocated) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(names.allocated))
-	for _, identifier := range names.allocated {
-		out = append(out, identifier)
-	}
-	sort.Strings(out)
-	return out
+	return names.allocatedList
 }
 
 // BaseClassMemberSpec describes one member variable or method to emit on both
@@ -417,9 +415,16 @@ func AllocateBaseClassNamesWithSpecs(entries []FileEntry, specs []BaseClassMembe
 		}
 	}
 
+	allocatedList := make([]string, 0, len(resolved))
+	for _, identifier := range resolved {
+		allocatedList = append(allocatedList, identifier)
+	}
+	sort.Strings(allocatedList)
+
 	return BaseClassNames{
-		allocated:    resolved,
-		allocatedSet: allocatedSet,
+		allocated:     resolved,
+		allocatedSet:  allocatedSet,
+		allocatedList: allocatedList,
 	}, nil
 }
 
@@ -583,6 +588,7 @@ func collectMessageDeclarationNamespace(
 	for identifier := range inspector.messageDeclarationNamespace(message, resource, accessors) {
 		used[identifier] = true
 	}
+	used[inspector.toBytesIntoName(message)] = true
 	used[inspector.fromBytesRangeName(message)] = true
 
 	// Reserve `_<field>` for oneof arms as well: Resource messages rely on

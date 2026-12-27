@@ -11,6 +11,8 @@ import (
 	"github.com/cafecito-games/gdparser/format"
 )
 
+var godotFormatStyle = format.GodotStyle()
+
 // Canonicalize returns source in the canonical GDScript form that gdkit's
 // formatter produces. gdkit's `format` tool delegates to gdparser's
 // formatter, and gdkit's default config is field-for-field gdparser's
@@ -26,26 +28,33 @@ func Canonicalize(filename, source string) (string, error) {
 		return "", fmt.Errorf("gdproto emitted GDScript that does not parse: %w", err)
 	}
 
-	formatted := format.FileWithOptions(file, format.GodotStyle())
-
-	reparsed, err := gdparser.ParseFile(filename, []byte(formatted))
-	if err != nil {
-		return "", fmt.Errorf("formatted output does not parse: %w", err)
+	formatted := format.FileWithOptions(file, godotFormatStyle)
+	canonical := formatted
+	if !strings.HasSuffix(canonical, "\n") {
+		canonical += "\n"
 	}
 
-	// `gdkit format check` reports a file when a formatting pass would change
-	// it, so conformance rests on the formatter being idempotent rather than
-	// merely producing parseable output. Checking that here means a gdparser
-	// regression surfaces as a generation failure instead of as output that
-	// looks canonical and fails in every downstream project.
-	if again := format.FileWithOptions(reparsed, format.GodotStyle()); again != formatted {
-		return "", fmt.Errorf("formatting %s is not idempotent: a second pass changes the output", filename)
+	// When source already matches the formatted output, ParseFile(source) has
+	// already parsed canonical verbatim and FileWithOptions(file) has already
+	// demonstrated that canonical is a fixed point of the formatter. Otherwise,
+	// reparse and reformat to verify parseability and idempotence explicitly.
+	if canonical != source && formatted != source {
+		reparsed, err := gdparser.ParseFile(filename, []byte(formatted))
+		if err != nil {
+			return "", fmt.Errorf("formatted output does not parse: %w", err)
+		}
+
+		// `gdkit format check` reports a file when a formatting pass would change
+		// it, so conformance rests on the formatter being idempotent rather than
+		// merely producing parseable output. Checking that here means a gdparser
+		// regression surfaces as a generation failure instead of as output that
+		// looks canonical and fails in every downstream project.
+		if again := format.FileWithOptions(reparsed, godotFormatStyle); again != formatted {
+			return "", fmt.Errorf("formatting %s is not idempotent: a second pass changes the output", filename)
+		}
 	}
 
-	if !strings.HasSuffix(formatted, "\n") {
-		formatted += "\n"
-	}
-	return formatted, nil
+	return canonical, nil
 }
 
 // RenderSources canonicalizes each GeneratedFile in files concurrently across

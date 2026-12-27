@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+const canonicalMaxLineLength = 100
+
 // GDScript is the root container for a GDScript file. Items are joined with
 // newlines when rendered.
 type GDScript struct {
@@ -13,14 +15,18 @@ type GDScript struct {
 
 // ToGDScript renders each item on its own line at the given indent level.
 func (s GDScript) ToGDScript(indentLevel int) string {
-	var sb strings.Builder
-	for i, item := range s.Items {
-		if i > 0 {
-			sb.WriteByte('\n')
+	var builder strings.Builder
+	s.writeGDScript(&builder, indentLevel)
+	return builder.String()
+}
+
+func (s GDScript) writeGDScript(builder *strings.Builder, indentLevel int) {
+	for index, item := range s.Items {
+		if index > 0 {
+			builder.WriteByte('\n')
 		}
-		sb.WriteString(item.ToGDScript(indentLevel))
+		writeNode(builder, item, indentLevel)
 	}
-	return sb.String()
 }
 
 // Parameter represents a function or signal parameter. It is rendered inline
@@ -34,24 +40,30 @@ type Parameter struct {
 // Render returns the textual form of the parameter (no indentation): name,
 // optionally followed by a type hint and/or default value.
 func (p Parameter) Render() string {
-	switch {
-	case p.TypeHint != "" && p.Default != nil:
-		return p.Name + ": " + p.TypeHint + " = " + p.Default.ToGDScript(0)
-	case p.TypeHint != "":
-		return p.Name + ": " + p.TypeHint
-	case p.Default != nil:
-		return p.Name + " = " + p.Default.ToGDScript(0)
-	default:
-		return p.Name
+	var builder strings.Builder
+	p.writeParameter(&builder)
+	return builder.String()
+}
+
+func (p Parameter) writeParameter(builder *strings.Builder) {
+	builder.WriteString(p.Name)
+	if p.TypeHint != "" {
+		builder.WriteString(": ")
+		builder.WriteString(p.TypeHint)
+	}
+	if p.Default != nil {
+		builder.WriteString(" = ")
+		writeNode(builder, p.Default, 0)
 	}
 }
 
-func renderParameters(params []Parameter) string {
-	parts := make([]string, len(params))
-	for i, p := range params {
-		parts[i] = p.Render()
+func writeParameters(builder *strings.Builder, parameters []Parameter) {
+	for index := range parameters {
+		if index > 0 {
+			builder.WriteString(", ")
+		}
+		parameters[index].writeParameter(builder)
 	}
-	return strings.Join(parts, ", ")
 }
 
 // Function defines a GDScript function with optional parameters, return type,
@@ -66,32 +78,65 @@ type Function struct {
 
 // ToGDScript renders the function signature and indented body.
 func (f Function) ToGDScript(level int) string {
-	pad := indent(level)
-	var header strings.Builder
-	header.WriteString(pad)
-	if f.IsStatic {
-		header.WriteString("static ")
-	}
-	header.WriteString("func ")
-	header.WriteString(f.Name)
-	header.WriteByte('(')
-	header.WriteString(renderParameters(f.Parameters))
-	header.WriteByte(')')
-	if f.ReturnType != "" {
-		header.WriteString(" -> ")
-		header.WriteString(f.ReturnType)
-	}
-	header.WriteByte(':')
+	var builder strings.Builder
+	f.writeGDScript(&builder, level)
+	return builder.String()
+}
 
-	lines := []string{header.String()}
-	if len(f.Body) == 0 {
-		lines = append(lines, indent(level+1)+"pass")
-	} else {
-		for _, stmt := range f.Body {
-			lines = append(lines, stmt.ToGDScript(level+1))
-		}
+func (f Function) writeGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	if f.IsStatic {
+		builder.WriteString("static ")
 	}
-	return strings.Join(lines, "\n")
+	builder.WriteString("func ")
+	builder.WriteString(f.Name)
+	builder.WriteByte('(')
+	writeParameters(builder, f.Parameters)
+	builder.WriteByte(')')
+	if f.ReturnType != "" {
+		builder.WriteString(" -> ")
+		builder.WriteString(f.ReturnType)
+	}
+	builder.WriteByte(':')
+
+	if len(f.Body) == 0 {
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString("pass")
+		return
+	}
+	for _, statement := range f.Body {
+		builder.WriteByte('\n')
+		writeNode(builder, statement, level+1)
+	}
+}
+
+func (f Function) writeCanonicalGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	if f.IsStatic {
+		builder.WriteString("static ")
+	}
+	builder.WriteString("func ")
+	builder.WriteString(f.Name)
+	builder.WriteByte('(')
+	writeParameters(builder, f.Parameters)
+	builder.WriteByte(')')
+	if f.ReturnType != "" {
+		builder.WriteString(" -> ")
+		builder.WriteString(f.ReturnType)
+	}
+	builder.WriteByte(':')
+
+	if len(f.Body) == 0 {
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString("pass")
+		return
+	}
+	for _, statement := range f.Body {
+		builder.WriteByte('\n')
+		writeCanonicalNode(builder, statement, level+1)
+	}
 }
 
 func (Function) statement() {}
@@ -112,27 +157,101 @@ type EnumDefinition struct {
 
 // ToGDScript renders the enum across multiple lines with comma separators.
 func (e EnumDefinition) ToGDScript(level int) string {
-	pad := indent(level)
-	header := pad + "enum"
-	if e.Name != "" {
-		header += " " + e.Name
-	}
-	header += " {"
+	var builder strings.Builder
+	e.writeGDScript(&builder, level)
+	return builder.String()
+}
 
-	lines := []string{header}
-	innerPad := indent(level + 1)
-	for i, v := range e.Values {
-		line := innerPad + v.Name
-		if v.Value != nil {
-			line += " = " + strconv.Itoa(*v.Value)
-		}
-		if i < len(e.Values)-1 {
-			line += ","
-		}
-		lines = append(lines, line)
+func (e EnumDefinition) writeGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("enum")
+	if e.Name != "" {
+		builder.WriteByte(' ')
+		builder.WriteString(e.Name)
 	}
-	lines = append(lines, pad+"}")
-	return strings.Join(lines, "\n")
+	builder.WriteString(" {")
+	for index, value := range e.Values {
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString(value.Name)
+		if value.Value != nil {
+			builder.WriteString(" = ")
+			builder.WriteString(strconv.Itoa(*value.Value))
+		}
+		if index < len(e.Values)-1 {
+			builder.WriteByte(',')
+		}
+	}
+	builder.WriteByte('\n')
+	writeIndent(builder, level)
+	builder.WriteByte('}')
+}
+
+func (e EnumDefinition) writeCanonicalGDScript(builder *strings.Builder, level int) {
+	if len(e.Values) == 0 {
+		writeIndent(builder, level)
+		builder.WriteString("enum")
+		if e.Name != "" {
+			builder.WriteByte(' ')
+			builder.WriteString(e.Name)
+		}
+		builder.WriteString(" {}")
+		return
+	}
+
+	singleLineLength := level*4 + len("enum")
+	if e.Name != "" {
+		singleLineLength += 1 + len(e.Name)
+	}
+	singleLineLength += len(" { ") + len(" }")
+	var numberScratch [20]byte
+	for index, value := range e.Values {
+		if index > 0 {
+			singleLineLength += len(", ")
+		}
+		singleLineLength += len(value.Name)
+		if value.Value != nil {
+			digits := strconv.AppendInt(numberScratch[:0], int64(*value.Value), 10)
+			singleLineLength += len(" = ") + len(digits)
+		}
+	}
+
+	writeIndent(builder, level)
+	builder.WriteString("enum")
+	if e.Name != "" {
+		builder.WriteByte(' ')
+		builder.WriteString(e.Name)
+	}
+	if singleLineLength <= canonicalMaxLineLength {
+		builder.WriteString(" { ")
+		for index, value := range e.Values {
+			if index > 0 {
+				builder.WriteString(", ")
+			}
+			builder.WriteString(value.Name)
+			if value.Value != nil {
+				builder.WriteString(" = ")
+				builder.Write(strconv.AppendInt(numberScratch[:0], int64(*value.Value), 10))
+			}
+		}
+		builder.WriteString(" }")
+		return
+	}
+
+	builder.WriteString(" {")
+	for _, value := range e.Values {
+		builder.WriteByte('\n')
+		writeIndent(builder, level+1)
+		builder.WriteString(value.Name)
+		if value.Value != nil {
+			builder.WriteString(" = ")
+			builder.Write(strconv.AppendInt(numberScratch[:0], int64(*value.Value), 10))
+		}
+		builder.WriteByte(',')
+	}
+	builder.WriteByte('\n')
+	writeIndent(builder, level)
+	builder.WriteByte('}')
 }
 
 func (EnumDefinition) statement() {}
@@ -146,11 +265,20 @@ type SignalDefinition struct {
 
 // ToGDScript renders `signal name` or `signal name(params)`.
 func (s SignalDefinition) ToGDScript(level int) string {
-	pad := indent(level)
-	if len(s.Parameters) == 0 {
-		return pad + "signal " + s.Name
+	var builder strings.Builder
+	s.writeGDScript(&builder, level)
+	return builder.String()
+}
+
+func (s SignalDefinition) writeGDScript(builder *strings.Builder, level int) {
+	writeIndent(builder, level)
+	builder.WriteString("signal ")
+	builder.WriteString(s.Name)
+	if len(s.Parameters) > 0 {
+		builder.WriteByte('(')
+		writeParameters(builder, s.Parameters)
+		builder.WriteByte(')')
 	}
-	return pad + "signal " + s.Name + "(" + renderParameters(s.Parameters) + ")"
 }
 
 func (SignalDefinition) statement() {}
@@ -158,9 +286,7 @@ func (SignalDefinition) statement() {}
 // ClassDefinition models either a top-level GDScript file (when Name is empty)
 // or a nested `class` block. Top-level definitions emit `class_name` and
 // `extends` directives at the file scope, followed by an optional header
-// comment block. Statements within a top-level class are separated by three
-// blank lines to match the gdproto wrapper layout; nested classes use a single
-// blank line between statements.
+// comment block.
 type ClassDefinition struct {
 	Name               string
 	Extends            string
@@ -196,39 +322,115 @@ func suppressAutoBlank(prev, next Node) bool {
 
 // ToGDScript renders the class header (if any) followed by the body.
 func (c ClassDefinition) ToGDScript(level int) string {
-	var lines []string
-	pad := indent(level)
+	var builder strings.Builder
+	builder.Grow(len(c.Statements) * 96)
+	c.writeGDScript(&builder, level)
+	return builder.String()
+}
+
+// RenderCanonical renders a top-level class directly using GodotStyle top-level
+// spacing, single-line short enums, and a trailing newline so already-wrapped
+// files match gdparser's canonical formatter output on the first pass.
+func (c ClassDefinition) RenderCanonical() string {
+	var builder strings.Builder
+	builder.Grow(len(c.Statements)*128 + 128)
+	c.writeClass(&builder, 0, true)
+	builder.WriteByte('\n')
+	return builder.String()
+}
+
+func (c ClassDefinition) writeGDScript(builder *strings.Builder, level int) {
+	c.writeClass(builder, level, false)
+}
+
+func isFunctionNode(node Node) bool {
+	_, ok := node.(Function)
+	return ok
+}
+
+func (c ClassDefinition) writeClass(builder *strings.Builder, level int, canonicalStyle bool) {
 	bodyIndent := level
+	wroteHeaderItem := false
 
 	if c.Name == "" {
 		if c.LeadingComment != "" {
-			lines = append(lines, renderCommentBlock(c.LeadingComment, 0, "#"))
+			writeCommentBlock(builder, c.LeadingComment, 0, "#")
+			wroteHeaderItem = true
 		}
 		if c.ClassNameDirective != "" {
-			lines = append(lines, "class_name "+c.ClassNameDirective, "")
+			if wroteHeaderItem {
+				builder.WriteByte('\n')
+			}
+			builder.WriteString("class_name ")
+			builder.WriteString(c.ClassNameDirective)
+			builder.WriteByte('\n')
+			wroteHeaderItem = true
 		}
 		if c.Extends != "" {
-			lines = append(lines, "extends "+c.Extends, "")
+			if wroteHeaderItem {
+				builder.WriteByte('\n')
+			}
+			builder.WriteString("extends ")
+			builder.WriteString(c.Extends)
+			builder.WriteByte('\n')
+			wroteHeaderItem = true
 		}
 		if c.HeaderComment != "" {
-			lines = append(lines, renderCommentBlock(c.HeaderComment, 0, "#"), "")
+			if wroteHeaderItem {
+				builder.WriteByte('\n')
+			}
+			writeCommentBlock(builder, c.HeaderComment, 0, "#")
+			builder.WriteByte('\n')
+			wroteHeaderItem = true
 		}
 	} else {
-		header := pad + "class " + c.Name
+		writeIndent(builder, level)
+		builder.WriteString("class ")
+		builder.WriteString(c.Name)
 		if c.Extends != "" {
-			header += " extends " + c.Extends
+			builder.WriteString(" extends ")
+			builder.WriteString(c.Extends)
 		}
-		header += ":"
-		lines = append(lines, header)
+		builder.WriteByte(':')
+		wroteHeaderItem = true
 		bodyIndent = level + 1
 	}
 
-	for i, stmt := range c.Statements {
-		lines = append(lines, stmt.ToGDScript(bodyIndent))
-		if !c.TightStatements && i < len(c.Statements)-1 && !suppressAutoBlank(stmt, c.Statements[i+1]) {
-			lines = append(lines, "")
+	if len(c.Statements) == 0 {
+		if c.Name == "" && wroteHeaderItem {
+			text := builder.String()
+			if strings.HasSuffix(text, "\n") {
+				builder.Reset()
+				builder.WriteString(strings.TrimSuffix(text, "\n"))
+			}
+		}
+		return
+	}
+
+	if wroteHeaderItem {
+		if canonicalStyle && c.Name == "" && isFunctionNode(c.Statements[0]) {
+			builder.WriteString("\n\n")
+		} else {
+			builder.WriteByte('\n')
 		}
 	}
 
-	return strings.Join(lines, "\n")
+	for index, statement := range c.Statements {
+		if canonicalStyle {
+			writeCanonicalNode(builder, statement, bodyIndent)
+		} else {
+			writeNode(builder, statement, bodyIndent)
+		}
+		if index < len(c.Statements)-1 {
+			nextStatement := c.Statements[index+1]
+			builder.WriteByte('\n')
+			if !c.TightStatements && !suppressAutoBlank(statement, nextStatement) {
+				if canonicalStyle && (isFunctionNode(statement) || isFunctionNode(nextStatement)) {
+					builder.WriteString("\n\n")
+				} else {
+					builder.WriteByte('\n')
+				}
+			}
+		}
+	}
 }

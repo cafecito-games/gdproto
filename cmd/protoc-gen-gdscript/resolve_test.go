@@ -47,7 +47,7 @@ message Outer {
 			wantContains: []string{
 				"var _field: ShadowOuterMode = null",
 				"func new_field()",
-				"_field.to_bytes()",
+				"_field._to_bytes_into(result)",
 			},
 			wantAbsent: []string{"ShadowMode", "0 as ", "encode_varint(_field)", "append_varint_field("},
 		},

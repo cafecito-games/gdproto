@@ -2,6 +2,7 @@ package generator
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -178,15 +179,16 @@ func (g *generator) newOneofTransition(
 }
 
 func allocateCollisionSafeLocal(preferred string, declarationNamespace map[string]bool, enclosingLocals []string) string {
-	enclosing := make(map[string]bool, len(enclosingLocals))
-	for _, localName := range enclosingLocals {
-		enclosing[localName] = true
+	if !declarationNamespace[preferred] && !slices.Contains(enclosingLocals, preferred) {
+		return preferred
 	}
-	candidate := preferred
-	for suffix := 2; declarationNamespace[candidate] || enclosing[candidate]; suffix++ {
+	var candidate string
+	for suffix := 2; ; suffix++ {
 		candidate = preferred + "_" + strconv.Itoa(suffix)
+		if !declarationNamespace[candidate] && !slices.Contains(enclosingLocals, candidate) {
+			return candidate
+		}
 	}
-	return candidate
 }
 
 func (transition *oneofTransition) statement() gdast.Statement {

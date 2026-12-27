@@ -12,12 +12,30 @@ import (
 // fromTextEnclosingLocals lists identifiers already in scope at a field match
 // arm inside `from_text`, so allocated per-site locals never shadow them.
 var fromTextEnclosingLocals = []string{
+	"brace_code",
 	"depth",
 	"field_name",
+	"msg_end",
 	"name_result",
 	"pos",
 	"str_result",
 	"text",
+}
+
+func hasNonRepeatedBytesField(message *ast.Message) bool {
+	for _, field := range message.Fields {
+		if !field.Repeated && field.FieldType == "bytes" {
+			return true
+		}
+	}
+	for _, oneof := range message.Oneofs {
+		for _, field := range oneof.Fields {
+			if !field.Repeated && field.FieldType == "bytes" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // allocateFromTextBytesLocals assigns a unique typed local variable name per
@@ -25,21 +43,22 @@ var fromTextEnclosingLocals = []string{
 // class's declaration namespace and enclosing `from_text` locals.
 func (g *generator) allocateFromTextBytesLocals(
 	message *ast.Message,
-	resource bool,
-	accessors accessorNames,
+	declarationNamespace map[string]bool,
 ) map[*ast.Field]string {
-	used := g.messageDeclarationNamespace(message, resource, accessors)
-	for _, nativeMethod := range sortedNativeMethods() {
-		used[nativeMethod] = true
+	if !hasNonRepeatedBytesField(message) {
+		return nil
 	}
-	for _, baseMember := range g.baseClassNames.allocatedIdentifiers() {
-		used[baseMember] = true
+	used := make(map[string]bool, len(declarationNamespace)+len(fromTextEnclosingLocals)+4)
+	for identifier, active := range declarationNamespace {
+		if active {
+			used[identifier] = true
+		}
 	}
 	for _, localName := range fromTextEnclosingLocals {
 		used[localName] = true
 	}
 
-	result := map[*ast.Field]string{}
+	result := make(map[*ast.Field]string)
 	allocateForField := func(field *ast.Field) {
 		if field.Repeated || field.FieldType != "bytes" {
 			return
@@ -61,14 +80,6 @@ func (g *generator) allocateFromTextBytesLocals(
 		}
 	}
 	return result
-}
-
-func sortedNativeMethods() []string {
-	methods := make([]string, 0, len(resourceNativeMethods))
-	for method := range resourceNativeMethods {
-		methods = append(methods, method)
-	}
-	return methods
 }
 
 // generateFromText emits the `from_text` method that parses the protobuf text
@@ -138,22 +149,19 @@ func (g *generator) generateFromText(
 	b.WriteString("\t\t\tpush_warning(\"Unknown field: \" + field_name)\n")
 	b.WriteString("\t\t\t# Try to skip the value\n")
 	b.WriteString("\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
-	b.WriteString("\t\t\tif pos < text.length() and text[pos] == \":\":\n")
+	b.WriteString("\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x3a:\n")
 	b.WriteString("\t\t\t\tpos = pos + 1\n")
 	b.WriteString("\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
-	b.WriteString("\t\t\t\tif pos < text.length() and text[pos] == \"{\":\n")
+	b.WriteString("\t\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x7b:\n")
 	b.WriteString("\t\t\t\t\t# Skip message body\n")
-	b.WriteString("\t\t\t\t\tvar depth: int = 1\n")
-	b.WriteString("\t\t\t\t\tpos = pos + 1\n")
-	b.WriteString("\t\t\t\t\twhile pos < text.length() and depth > 0:\n")
-	b.WriteString("\t\t\t\t\t\tif text[pos] == \"{\":\n")
-	b.WriteString("\t\t\t\t\t\t\tdepth = depth + 1\n")
-	b.WriteString("\t\t\t\t\t\telif text[pos] == \"}\":\n")
-	b.WriteString("\t\t\t\t\t\t\tdepth = depth - 1\n")
-	b.WriteString("\t\t\t\t\t\tpos = pos + 1\n")
+	b.WriteString("\t\t\t\t\tpos = ProtoCoreUtils.find_matching_brace(text, pos + 1) + 1\n")
 	b.WriteString("\t\t\t\telse:\n")
 	b.WriteString("\t\t\t\t\t# Skip to next field\n")
-	b.WriteString("\t\t\t\t\twhile pos < text.length() and text[pos] not in [\"\\n\", \"#\"]:\n")
+	b.WriteString("\t\t\t\t\twhile (\n")
+	b.WriteString("\t\t\t\t\t\t\tpos < text.length()\n")
+	b.WriteString("\t\t\t\t\t\t\tand text.unicode_at(pos) != 0x0a\n")
+	b.WriteString("\t\t\t\t\t\t\tand text.unicode_at(pos) != 0x23\n")
+	b.WriteString("\t\t\t\t\t):\n")
 	b.WriteString("\t\t\t\t\t\tpos = pos + 1\n")
 	b.WriteString("\n")
 	b.WriteString("return ProtoCoreUtils.ProtobufError.NO_ERRORS")
@@ -177,7 +185,7 @@ func (g *generator) fromTextFieldCase(
 	var b strings.Builder
 	b.WriteString("\t\t\"" + f.Name + "\":\n")
 	b.WriteString("\t\t\t# Parse colon\n")
-	b.WriteString("\t\t\tif pos < text.length() and text[pos] == \":\":\n")
+	b.WriteString("\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x3a:\n")
 	b.WriteString("\t\t\t\tpos = pos + 1\n")
 	b.WriteString("\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
 	b.WriteString("\n")
@@ -235,7 +243,7 @@ func isMessageType(f *ast.Field) bool {
 
 func fromTextStringBody(targetVar string, transition *oneofTransition, repeated bool) string {
 	var b strings.Builder
-	b.WriteString("\t\t\tvar str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(text, pos)\n")
+	b.WriteString("\t\t\tvar str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(\n\t\t\t\t\ttext,\n\t\t\t\t\tpos\n\t\t\t)\n")
 	b.WriteString("\t\t\tif \"error\" in str_result:\n")
 	b.WriteString("\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
 	if repeated {
@@ -256,7 +264,7 @@ func fromTextStringBody(targetVar string, transition *oneofTransition, repeated 
 // a scalar number assignment.
 func fromTextBytesBody(targetVar string, transition *oneofTransition, localValueName string) string {
 	var b strings.Builder
-	b.WriteString("\t\t\tvar str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(text, pos)\n")
+	b.WriteString("\t\t\tvar str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(\n\t\t\t\t\ttext,\n\t\t\t\t\tpos\n\t\t\t)\n")
 	b.WriteString("\t\t\tif \"error\" in str_result:\n")
 	b.WriteString("\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
 	b.WriteString(transition.line("\t\t\t"))
@@ -268,7 +276,7 @@ func fromTextBytesBody(targetVar string, transition *oneofTransition, localValue
 
 func fromTextScalarBody(targetVar string, transition *oneofTransition, repeated bool) string {
 	var b strings.Builder
-	b.WriteString("\t\t\tvar num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(text, pos)\n")
+	b.WriteString("\t\t\tvar num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(\n\t\t\t\t\ttext,\n\t\t\t\t\tpos\n\t\t\t)\n")
 	b.WriteString("\t\t\tif num_result.has_error():\n")
 	b.WriteString("\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
 	if repeated {
@@ -285,16 +293,16 @@ func fromTextFloatBody(targetVar string, transition *oneofTransition) string {
 	var b strings.Builder
 	b.WriteString("\t\t\tvar float_result: ProtoCoreUtils.NumberParseResult\n")
 	b.WriteString("\t\t\t# Check for special values or identifiers\n")
-	b.WriteString("\t\t\tif pos < text.length() and (text[pos] in [\"i\", \"n\", \"-\", \"+\"] or not text[pos].is_valid_int()):\n")
-	b.WriteString("\t\t\t\tvar id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(text, pos)\n")
+	b.WriteString("\t\t\tif (\n\t\t\t\t\tpos < text.length()\n\t\t\t\t\tand (text.unicode_at(pos) == 0x69 or text.unicode_at(pos) == 0x6e)\n\t\t\t):\n")
+	b.WriteString("\t\t\t\tvar id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(\n\t\t\t\t\t\ttext,\n\t\t\t\t\t\tpos\n\t\t\t\t)\n")
 	b.WriteString("\t\t\t\tif \"value\" in id_result:\n")
 	b.WriteString("\t\t\t\t\tvar id_value: String = id_result[\"value\"]\n")
 	b.WriteString("\t\t\t\t\tvar id_pos: int = id_result[\"pos\"]\n")
 	b.WriteString("\t\t\t\t\tmatch id_value:\n")
 	b.WriteString("\t\t\t\t\t\t\"inf\":\n")
-	b.WriteString("\t\t\t\t\t\t\tfloat_result = ProtoCoreUtils.NumberParseResult.from_float(INF, id_pos)\n")
+	b.WriteString("\t\t\t\t\t\t\tfloat_result = ProtoCoreUtils.NumberParseResult.from_float(\n\t\t\t\t\t\t\t\t\tINF,\n\t\t\t\t\t\t\t\t\tid_pos\n\t\t\t\t\t\t\t)\n")
 	b.WriteString("\t\t\t\t\t\t\"nan\":\n")
-	b.WriteString("\t\t\t\t\t\t\tfloat_result = ProtoCoreUtils.NumberParseResult.from_float(NAN, id_pos)\n")
+	b.WriteString("\t\t\t\t\t\t\tfloat_result = ProtoCoreUtils.NumberParseResult.from_float(\n\t\t\t\t\t\t\t\t\tNAN,\n\t\t\t\t\t\t\t\t\tid_pos\n\t\t\t\t\t\t\t)\n")
 	b.WriteString("\t\t\t\t\t\t_:\n")
 	b.WriteString("\t\t\t\t\t\t\tfloat_result = ProtoCoreUtils.parse_number(text, pos)\n")
 	b.WriteString("\t\t\t\telse:\n")
@@ -311,7 +319,7 @@ func fromTextFloatBody(targetVar string, transition *oneofTransition) string {
 
 func fromTextBoolBody(targetVar string, transition *oneofTransition) string {
 	var b strings.Builder
-	b.WriteString("\t\t\tvar id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(text, pos)\n")
+	b.WriteString("\t\t\tvar id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(\n\t\t\t\t\ttext,\n\t\t\t\t\tpos\n\t\t\t)\n")
 	b.WriteString("\t\t\tif \"error\" in id_result:\n")
 	b.WriteString("\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
 	b.WriteString(transition.line("\t\t\t"))
@@ -323,9 +331,9 @@ func fromTextBoolBody(targetVar string, transition *oneofTransition) string {
 func fromTextEnumBody(f *ast.Field, targetVar string, transition *oneofTransition, enumType string) string {
 	var b strings.Builder
 	b.WriteString("\t\t\t# Parse enum value (name or number)\n")
-	b.WriteString("\t\t\tif pos < text.length() and not text[pos].is_valid_int() and text[pos] != \"-\":\n")
+	b.WriteString("\t\t\tif (\n\t\t\t\t\tpos < text.length()\n\t\t\t\t\tand (text.unicode_at(pos) < 0x30 or text.unicode_at(pos) > 0x39)\n\t\t\t\t\tand text.unicode_at(pos) != 0x2d\n\t\t\t):\n")
 	b.WriteString("\t\t\t\t# Parse as identifier (enum name)\n")
-	b.WriteString("\t\t\t\tvar enum_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(text, pos)\n")
+	b.WriteString("\t\t\t\tvar enum_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(\n\t\t\t\t\t\ttext,\n\t\t\t\t\t\tpos\n\t\t\t\t)\n")
 	b.WriteString("\t\t\t\tif \"error\" not in enum_result:\n")
 	b.WriteString("\t\t\t\t\tvar enum_name: String = enum_result[\"value\"]\n")
 	b.WriteString("\t\t\t\t\tvar enum_value: int = _parse_enum_value_" + f.Name + "(enum_name)\n")
@@ -334,7 +342,7 @@ func fromTextEnumBody(f *ast.Field, targetVar string, transition *oneofTransitio
 	b.WriteString("\t\t\t\t\tpos = enum_result[\"pos\"]\n")
 	b.WriteString("\t\t\telse:\n")
 	b.WriteString("\t\t\t\t# Parse as number\n")
-	b.WriteString("\t\t\t\tvar enum_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(text, pos)\n")
+	b.WriteString("\t\t\t\tvar enum_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(\n\t\t\t\t\t\ttext,\n\t\t\t\t\t\tpos\n\t\t\t\t)\n")
 	b.WriteString("\t\t\t\tif enum_result.has_error():\n")
 	b.WriteString("\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
 	b.WriteString(transition.line("\t\t\t\t"))
@@ -347,29 +355,18 @@ func (g *generator) fromTextMessageBody(f *ast.Field, targetVar string, transiti
 	messageType := g.renderedFieldType(f)
 	var b strings.Builder
 	b.WriteString("\t\t\t# Parse message\n")
-	b.WriteString("\t\t\tif pos < text.length() and text[pos] == \"{\":\n")
+	b.WriteString("\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x7b:\n")
 	b.WriteString("\t\t\t\tpos = pos + 1  # Skip opening brace\n")
 	b.WriteString("\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
-	b.WriteString("\n")
-	b.WriteString("\t\t\t\t# Extract message body\n")
 	b.WriteString("\t\t\t\tvar msg_start: int = pos\n")
-	b.WriteString("\t\t\t\tvar depth: int = 1\n")
-	b.WriteString("\t\t\t\twhile pos < text.length() and depth > 0:\n")
-	b.WriteString("\t\t\t\t\tif text[pos] == \"{\":\n")
-	b.WriteString("\t\t\t\t\t\tdepth = depth + 1\n")
-	b.WriteString("\t\t\t\t\telif text[pos] == \"}\":\n")
-	b.WriteString("\t\t\t\t\t\tdepth = depth - 1\n")
-	b.WriteString("\t\t\t\t\t\tif depth == 0:\n")
-	b.WriteString("\t\t\t\t\t\t\tbreak\n")
-	b.WriteString("\t\t\t\t\tpos = pos + 1\n")
-	b.WriteString("\n")
-	b.WriteString("\t\t\t\tvar msg_text: String = text.substr(msg_start, pos - msg_start)\n")
-	b.WriteString("\t\t\t\tpos = pos + 1  # Skip closing brace\n")
+	b.WriteString("\t\t\t\tvar msg_end: int = ProtoCoreUtils.find_matching_brace(text, pos)\n")
+	b.WriteString("\t\t\t\tvar msg_text: String = text.substr(msg_start, msg_end - msg_start)\n")
+	b.WriteString("\t\t\t\tpos = msg_end + 1  # Skip closing brace\n")
 	b.WriteString("\n")
 	if transition != nil {
 		localName := transition.fromTextMessageLocal
 		b.WriteString("\t\t\t\tvar " + localName + ": " + messageType + " = " + messageType + ".new()\n")
-		b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = " + localName + ".from_text(msg_text)\n")
+		b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = " + localName + ".from_text(\n\t\t\t\t\t\tmsg_text\n\t\t\t\t)\n")
 		b.WriteString("\t\t\t\tif parse_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:\n")
 		b.WriteString("\t\t\t\t\treturn parse_result\n")
 		b.WriteString(transition.line("\t\t\t\t"))
@@ -377,7 +374,7 @@ func (g *generator) fromTextMessageBody(f *ast.Field, targetVar string, transiti
 		return b.String()
 	}
 	b.WriteString("\t\t\t\t" + targetVar + " = " + messageType + ".new()\n")
-	b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = " + targetVar + ".from_text(msg_text)\n")
+	b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = " + targetVar + ".from_text(\n\t\t\t\t\t\tmsg_text\n\t\t\t\t)\n")
 	b.WriteString("\t\t\t\tif parse_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:\n")
 	b.WriteString("\t\t\t\t\treturn parse_result\n")
 	return b.String()
@@ -387,27 +384,16 @@ func (g *generator) fromTextRepeatedMessageBody(f *ast.Field) string {
 	messageType := g.renderedFieldType(f)
 	var b strings.Builder
 	b.WriteString("\t\t\t# Parse message\n")
-	b.WriteString("\t\t\tif pos < text.length() and text[pos] == \"{\":\n")
+	b.WriteString("\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x7b:\n")
 	b.WriteString("\t\t\t\tpos = pos + 1  # Skip opening brace\n")
 	b.WriteString("\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
-	b.WriteString("\n")
-	b.WriteString("\t\t\t\t# Extract message body\n")
 	b.WriteString("\t\t\t\tvar msg_start: int = pos\n")
-	b.WriteString("\t\t\t\tvar depth: int = 1\n")
-	b.WriteString("\t\t\t\twhile pos < text.length() and depth > 0:\n")
-	b.WriteString("\t\t\t\t\tif text[pos] == \"{\":\n")
-	b.WriteString("\t\t\t\t\t\tdepth = depth + 1\n")
-	b.WriteString("\t\t\t\t\telif text[pos] == \"}\":\n")
-	b.WriteString("\t\t\t\t\t\tdepth = depth - 1\n")
-	b.WriteString("\t\t\t\t\t\tif depth == 0:\n")
-	b.WriteString("\t\t\t\t\t\t\tbreak\n")
-	b.WriteString("\t\t\t\t\tpos = pos + 1\n")
-	b.WriteString("\n")
-	b.WriteString("\t\t\t\tvar msg_text: String = text.substr(msg_start, pos - msg_start)\n")
-	b.WriteString("\t\t\t\tpos = pos + 1  # Skip closing brace\n")
+	b.WriteString("\t\t\t\tvar msg_end: int = ProtoCoreUtils.find_matching_brace(text, pos)\n")
+	b.WriteString("\t\t\t\tvar msg_text: String = text.substr(msg_start, msg_end - msg_start)\n")
+	b.WriteString("\t\t\t\tpos = msg_end + 1  # Skip closing brace\n")
 	b.WriteString("\n")
 	b.WriteString("\t\t\t\tvar msg_instance: " + messageType + " = " + messageType + ".new()\n")
-	b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = msg_instance.from_text(msg_text)\n")
+	b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = msg_instance.from_text(\n\t\t\t\t\t\tmsg_text\n\t\t\t\t)\n")
 	b.WriteString("\t\t\t\tif parse_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:\n")
 	b.WriteString("\t\t\t\t\treturn parse_result\n")
 	b.WriteString("\t\t\t\t" + g.fieldStorageVar(f) + ".append(msg_instance)\n")
@@ -418,10 +404,10 @@ func (g *generator) fromTextMapCase(mf *ast.MapField) string {
 	var b strings.Builder
 	b.WriteString("\t\t\"" + mf.Name + "\":\n")
 	b.WriteString("\t\t\t# Parse map entry\n")
-	b.WriteString("\t\t\tif pos < text.length() and text[pos] == \":\":\n")
+	b.WriteString("\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x3a:\n")
 	b.WriteString("\t\t\t\tpos += 1\n")
 	b.WriteString("\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
-	b.WriteString("\t\t\tif pos < text.length() and text[pos] == \"{\":\n")
+	b.WriteString("\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x7b:\n")
 	b.WriteString("\t\t\t\tpos += 1\n")
 	b.WriteString("\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
 	b.WriteString("\n")
@@ -429,14 +415,14 @@ func (g *generator) fromTextMapCase(mf *ast.MapField) string {
 	b.WriteString("\t\t\t\tvar map_value: " + g.renderedMapValueType(mf) + " = " + g.mapTextDefault(mf) + "\n")
 	b.WriteString("\n")
 	b.WriteString("\t\t\t\t# Parse key and value\n")
-	b.WriteString("\t\t\t\twhile pos < text.length() and text[pos] != \"}\":\n")
-	b.WriteString("\t\t\t\t\tvar entry_name_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(text, pos)\n")
+	b.WriteString("\t\t\t\twhile pos < text.length() and text.unicode_at(pos) != 0x7d:\n")
+	b.WriteString("\t\t\t\t\tvar entry_name_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(\n\t\t\t\t\t\t\ttext,\n\t\t\t\t\t\t\tpos\n\t\t\t\t\t)\n")
 	b.WriteString("\t\t\t\t\tif \"error\" in entry_name_result:\n")
 	b.WriteString("\t\t\t\t\t\tbreak\n")
 	b.WriteString("\t\t\t\t\tvar entry_field: String = entry_name_result[\"value\"]\n")
 	b.WriteString("\t\t\t\t\tpos = entry_name_result[\"pos\"]\n")
 	b.WriteString("\t\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
-	b.WriteString("\t\t\t\t\tif pos < text.length() and text[pos] == \":\":\n")
+	b.WriteString("\t\t\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x3a:\n")
 	b.WriteString("\t\t\t\t\t\tpos += 1\n")
 	b.WriteString("\t\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
 	b.WriteString("\n")
@@ -451,7 +437,7 @@ func (g *generator) fromTextMapCase(mf *ast.MapField) string {
 	b.WriteString("\t\t\t\t\t" + g.mapStorageVar(mf) + "[map_key] = map_value\n")
 	b.WriteString("\n")
 	b.WriteString("\t\t\t\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
-	b.WriteString("\t\t\t\tif pos < text.length() and text[pos] == \"}\":\n")
+	b.WriteString("\t\t\t\tif pos < text.length() and text.unicode_at(pos) == 0x7d:\n")
 	b.WriteString("\t\t\t\t\tpos += 1\n")
 	return b.String()
 }
@@ -466,52 +452,44 @@ func (g *generator) mapTextDefault(mf *ast.MapField) string {
 func fromTextMapEntryParser(protoType, target, indent string, isEnum bool, enumType, renderedType string) string {
 	var b strings.Builder
 	if isEnum {
-		b.WriteString(indent + "var num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(text, pos)\n")
+		b.WriteString(indent + "var num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(\n" + indent + "\t\ttext,\n" + indent + "\t\tpos\n" + indent + ")\n")
 		b.WriteString(indent + "if not num_result.has_error():\n")
 		b.WriteString(indent + "\t" + target + " = num_result.int_value as " + enumType + "\n")
 		b.WriteString(indent + "\tpos = num_result.pos\n")
 		return b.String()
 	}
 	if _, ok := scalarTypeMap[protoType]; !ok {
-		b.WriteString(indent + "if pos < text.length() and text[pos] == \"{\":\n")
+		b.WriteString(indent + "if pos < text.length() and text.unicode_at(pos) == 0x7b:\n")
 		b.WriteString(indent + "\tpos = pos + 1\n")
 		b.WriteString(indent + "\tpos = ProtoCoreUtils.skip_whitespace(text, pos)\n")
 		b.WriteString(indent + "\tvar msg_start: int = pos\n")
-		b.WriteString(indent + "\tvar depth: int = 1\n")
-		b.WriteString(indent + "\twhile pos < text.length() and depth > 0:\n")
-		b.WriteString(indent + "\t\tif text[pos] == \"{\":\n")
-		b.WriteString(indent + "\t\t\tdepth = depth + 1\n")
-		b.WriteString(indent + "\t\telif text[pos] == \"}\":\n")
-		b.WriteString(indent + "\t\t\tdepth = depth - 1\n")
-		b.WriteString(indent + "\t\t\tif depth == 0:\n")
-		b.WriteString(indent + "\t\t\t\tbreak\n")
-		b.WriteString(indent + "\t\tpos = pos + 1\n")
-		b.WriteString(indent + "\tvar msg_text: String = text.substr(msg_start, pos - msg_start)\n")
-		b.WriteString(indent + "\tpos = pos + 1\n")
+		b.WriteString(indent + "\tvar msg_end: int = ProtoCoreUtils.find_matching_brace(text, pos)\n")
+		b.WriteString(indent + "\tvar msg_text: String = text.substr(msg_start, msg_end - msg_start)\n")
+		b.WriteString(indent + "\tpos = msg_end + 1\n")
 		b.WriteString(indent + "\t" + target + " = " + renderedType + ".new()\n")
-		b.WriteString(indent + "\tvar parse_result: ProtoCoreUtils.ProtobufError = " + target + ".from_text(msg_text)\n")
+		b.WriteString(indent + "\tvar parse_result: ProtoCoreUtils.ProtobufError = " + target + ".from_text(\n" + indent + "\t\t\tmsg_text\n" + indent + "\t)\n")
 		b.WriteString(indent + "\tif parse_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:\n")
 		b.WriteString(indent + "\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
 		return b.String()
 	}
 	switch protoType {
 	case "string", "bytes":
-		b.WriteString(indent + "var str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(text, pos)\n")
+		b.WriteString(indent + "var str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(\n" + indent + "\t\ttext,\n" + indent + "\t\tpos\n" + indent + ")\n")
 		b.WriteString(indent + "if \"value\" in str_result:\n")
 		b.WriteString(indent + "\t" + target + " = str_result[\"value\"]\n")
 		b.WriteString(indent + "\tpos = str_result[\"pos\"]\n")
 	case "float", "double":
-		b.WriteString(indent + "var num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(text, pos)\n")
+		b.WriteString(indent + "var num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(\n" + indent + "\t\ttext,\n" + indent + "\t\tpos\n" + indent + ")\n")
 		b.WriteString(indent + "if not num_result.has_error():\n")
 		b.WriteString(indent + "\t" + target + " = num_result.float_value\n")
 		b.WriteString(indent + "\tpos = num_result.pos\n")
 	case "bool":
-		b.WriteString(indent + "var id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(text, pos)\n")
+		b.WriteString(indent + "var id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(\n" + indent + "\t\ttext,\n" + indent + "\t\tpos\n" + indent + ")\n")
 		b.WriteString(indent + "if \"value\" in id_result:\n")
 		b.WriteString(indent + "\t" + target + " = id_result[\"value\"] == \"true\"\n")
 		b.WriteString(indent + "\tpos = id_result[\"pos\"]\n")
 	default:
-		b.WriteString(indent + "var num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(text, pos)\n")
+		b.WriteString(indent + "var num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(\n" + indent + "\t\ttext,\n" + indent + "\t\tpos\n" + indent + ")\n")
 		b.WriteString(indent + "if not num_result.has_error():\n")
 		b.WriteString(indent + "\t" + target + " = num_result.int_value\n")
 		b.WriteString(indent + "\tpos = num_result.pos\n")

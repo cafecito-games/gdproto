@@ -387,7 +387,9 @@ func TestGenerateToBytesStringRepeatedMessageOneofMap(t *testing.T) {
 		"ProtoCoreUtils.append_string_field(result, 10, _username)",
 		"# Field position",
 		"if _position != null:",
-		"ProtoCoreUtils.append_bytes_field(result, 18, _position.to_bytes())",
+		"var msg_offset: int = ProtoCoreUtils.begin_length_delimited(result, 18)",
+		"_position._to_bytes_into(result)",
+		"ProtoCoreUtils.end_length_delimited(result, msg_offset)",
 		"# Field inventory (repeated)",
 		"for item: String in _inventory:",
 		"ProtoCoreUtils.append_string_field(result, 26, item)",
@@ -437,9 +439,11 @@ func TestGenerateFromBytesScalar(t *testing.T) {
 		"var offset: int = start",
 		"while offset < end:",
 		"# Read field tag",
+		"var tag: int = data[offset]",
+		"if tag < 0x80:",
 		"if not gdproto_decode_varint(data, offset, end):",
 		"return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
-		"var tag: int = gdproto_varint_value",
+		"tag = gdproto_varint_value",
 		"offset += gdproto_varint_size",
 		"match tag >> 3:",
 		"# Field x",
@@ -498,8 +502,8 @@ func TestGenerateFromBytesComplex(t *testing.T) {
 		"_username = ProtoCoreUtils.decode_string(data, offset, length)",
 		"# Field level",
 		"if not gdproto_decode_varint(data, offset, end):",
-		"_level = gdproto_varint_value",
-		"offset += gdproto_varint_size",
+		"raw_byte = gdproto_varint_value",
+		"_level = raw_byte",
 		"# Field position",
 		"_position = ExamplePosition.new()",
 		"var msg_result: ProtoCoreUtils.ProtobufError = _position._from_bytes_range(data, offset, offset + length)",
@@ -515,13 +519,13 @@ func TestGenerateFromBytesComplex(t *testing.T) {
 		"var entry_end: int = offset + length",
 		`var map_key: String = ""`,
 		"var map_value: int = 0",
-		"match gdproto_varint_value >> 3:",
+		"match entry_tag >> 3:",
 		"# Entry key",
 		"map_key = ProtoCoreUtils.decode_string(data, entry_offset, str_len)",
 		"# Entry value",
 		"if not gdproto_decode_varint(data, entry_offset, entry_end):",
-		"map_value = gdproto_varint_value",
-		"entry_offset += gdproto_varint_size",
+		"raw_byte = gdproto_varint_value",
+		"map_value = raw_byte",
 		"_stats[map_key] = map_value",
 	} {
 		if !strings.Contains(out, want) {
@@ -549,13 +553,13 @@ func TestGenerateFromTextFloatSpecialValuesCastIdentifierPosition(t *testing.T) 
 	if f == nil {
 		t.Fatalf("missing ExampleReading; got %v", classNames(files))
 	}
-	got := f.Class.ToGDScript(0)
+	got := mustSource(t, *f)
 	for _, want := range []string{
 		`var id_value: String = id_result["value"]`,
 		`var id_pos: int = id_result["pos"]`,
 		`match id_value:`,
-		`float_result = ProtoCoreUtils.NumberParseResult.from_float(INF, id_pos)`,
-		`float_result = ProtoCoreUtils.NumberParseResult.from_float(NAN, id_pos)`,
+		"float_result = ProtoCoreUtils.NumberParseResult.from_float(\n\t\t\t\t\t\t\t\t\t\tINF,\n\t\t\t\t\t\t\t\t\t\tid_pos\n\t\t\t\t\t\t\t\t)",
+		"float_result = ProtoCoreUtils.NumberParseResult.from_float(\n\t\t\t\t\t\t\t\t\t\tNAN,\n\t\t\t\t\t\t\t\t\t\tid_pos\n\t\t\t\t\t\t\t\t)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("float special-value parser should narrow identifier values into typed locals; missing %q\n%s", want, got)
@@ -882,7 +886,7 @@ func TestGenerateMapEnumUsesVarintPaths(t *testing.T) {
 	if strings.Contains(got, "value.to_bytes()") {
 		t.Fatalf("map enum value incorrectly serialized as message:\n%s", got)
 	}
-	if !strings.Contains(got, "map_value = gdproto_varint_value as MapEnumColor.Color") {
+	if !strings.Contains(got, "map_value = raw_byte as MapEnumColor.Color") {
 		t.Fatalf("missing enum varint deserialization path:\n%s", got)
 	}
 }
@@ -1504,24 +1508,24 @@ message Everything {
 		assert.NotContains(t, fromBytesBody, `["size"]`)
 
 		for _, want := range []string{
-			"if not gdproto_decode_varint(data, offset, end):\n\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
-			"var tag: int = gdproto_varint_value\n\t\toffset += gdproto_varint_size",
+			"if not gdproto_decode_varint(data, offset, end):\n\t\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"tag = gdproto_varint_value\n\t\t\toffset += gdproto_varint_size",
 			"match tag >> 3:",
-			"if not gdproto_decode_varint(data, offset, end):\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND",
+			"if not gdproto_decode_varint(data, offset, end):\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND",
 			"return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
 			"if not gdproto_decode_varint(data, entry_offset, entry_end):",
-			"match gdproto_varint_value >> 3:",
-			"if gdproto_varint_value < 0 or gdproto_varint_value > end - offset:\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\t\toffset += gdproto_varint_value",
-			"_v_sint32 = gdproto_varint_value >> 1 ^ -(gdproto_varint_value & 0x1)",
-			"_v_sint64 = ProtoCoreUtils.decode_zigzag64(gdproto_varint_value)",
-			"_rep_sint32.append(gdproto_varint_value >> 1 ^ -(gdproto_varint_value & 0x1))",
-			"_rep_sint64.append(ProtoCoreUtils.decode_zigzag64(gdproto_varint_value))",
-			"_rep_enum.append(gdproto_varint_value as EverythingMode.Mode)",
-			"map_key = ProtoCoreUtils.decode_zigzag64(gdproto_varint_value)",
-			"map_value = gdproto_varint_value >> 1 ^ -(gdproto_varint_value & 0x1)",
-			"var str_len: int = gdproto_varint_value",
-			"var byte_len: int = gdproto_varint_value",
-			"var msg_len: int = gdproto_varint_value",
+			"match entry_tag >> 3:",
+			"if length < 0 or length > end - offset:\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\t\toffset += length",
+			"_v_sint32 = raw_byte >> 1 ^ -(raw_byte & 0x1)",
+			"_v_sint64 = ProtoCoreUtils.decode_zigzag64(raw_byte)",
+			"_rep_sint32.append(raw_byte >> 1 ^ -(raw_byte & 0x1))",
+			"_rep_sint64.append(ProtoCoreUtils.decode_zigzag64(raw_byte))",
+			"_rep_enum.append(raw_byte as EverythingMode.Mode)",
+			"map_key = ProtoCoreUtils.decode_zigzag64(raw_byte)",
+			"map_value = raw_byte >> 1 ^ -(raw_byte & 0x1)",
+			"str_len = gdproto_varint_value",
+			"byte_len = gdproto_varint_value",
+			"msg_len = gdproto_varint_value",
 		} {
 			assert.Contains(t, fromBytesBody, want)
 		}
@@ -1556,12 +1560,12 @@ message CollidingOneof {
 		assert.NotContains(t, fromBytesBody, "ProtoCoreUtils.decode_varint(")
 		assert.Contains(t, fromBytesBody, "if not gdproto_decode_varint(data, offset, end):")
 		assert.Contains(t, fromBytesBody, "if not gdproto_decode_varint(data, entry_offset, entry_end):")
-		assert.Contains(t, fromBytesBody, "_decode_varint = gdproto_varint_value != 0\n\t\t\t\toffset += gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_gdproto_decode_varint = gdproto_varint_value != 0\n\t\t\t\toffset += gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_gdproto_varint_value = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_gdproto_varint_size = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_VALUE)\n\t\t\t\t_choice_storage = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_SIZE)\n\t\t\t\t_choice_storage = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
+		assert.Contains(t, fromBytesBody, "_decode_varint = raw_byte != 0")
+		assert.Contains(t, fromBytesBody, "_gdproto_decode_varint = raw_byte != 0")
+		assert.Contains(t, fromBytesBody, "_gdproto_varint_value = raw_byte")
+		assert.Contains(t, fromBytesBody, "_gdproto_varint_size = raw_byte")
+		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_VALUE)\n\t\t\t\t_choice_storage = raw_byte")
+		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_SIZE)\n\t\t\t\t_choice_storage = raw_byte")
 	})
 
 	t.Run("ProtoCoreUtils.decode_varint public static remains unchanged for external callers", func(t *testing.T) {
@@ -1631,7 +1635,7 @@ message Envelope {
 			"if length < 0 or length > end - offset:\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
 			"_single_leaf._from_bytes_range(\n\t\t\t\t\t\tdata,\n\t\t\t\t\t\toffset,\n\t\t\t\t\t\toffset + length\n\t\t\t\t)",
 			"msg_item._from_bytes_range(\n\t\t\t\t\t\tdata,\n\t\t\t\t\t\toffset,\n\t\t\t\t\t\toffset + length\n\t\t\t\t)",
-			"if not gdproto_decode_varint(data, offset, end_offset):\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"if not gdproto_decode_varint(data, offset, end_offset):\n\t\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
 			"if length < 0:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\tif length > end - offset:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
 			"if length < 0:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\tif length > end - offset:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
 			"if offset + 4 > end_offset:\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
@@ -1814,5 +1818,78 @@ message EmptyShadow {
 		require.NotNil(t, empty)
 		emptySource := mustSource(t, *empty)
 		assert.Contains(t, emptySource, "func _from_bytes_range(\n\t\t_data_2: PackedByteArray,\n\t\t_start_2: int,\n\t\t_end_2: int\n) -> ProtoCoreUtils.ProtobufError:")
+	})
+}
+
+func TestToBytesIntoInPlaceSerializationAndCollisionMangling(t *testing.T) {
+	t.Run("forward-referenced child with colliding fields mangles child _to_bytes_into entry point", func(t *testing.T) {
+		const schema = `syntax = "proto3";
+
+message Parent {
+  Child single_child = 1;
+  repeated Child repeated_children = 2;
+  map<string, Child> mapped_children = 3;
+  oneof choice {
+    Child oneof_child = 4;
+    string label = 5;
+  }
+}
+
+message Child {
+  int32 to_bytes_into = 1;
+  string to_bytes_into_2 = 2;
+}
+`
+		files := generateFromSource(t, schema, "into_collision.proto")
+
+		parent := findFile(files, "IntoCollisionParent")
+		require.NotNil(t, parent)
+		parentSource := mustSource(t, *parent)
+		assert.Contains(t, parentSource, "\t_to_bytes_into(result)\n\treturn result\n")
+		assert.Contains(t, parentSource, "func _to_bytes_into(result: PackedByteArray) -> void:\n")
+		assert.Equal(t, 4, strings.Count(parentSource, "._to_bytes_into_3(result)"))
+		assert.NotContains(t, parentSource, "._to_bytes_into(result)")
+		assert.NotContains(t, parentSource, ".to_bytes()")
+
+		child := findFile(files, "IntoCollisionChild")
+		require.NotNil(t, child)
+		childSource := mustSource(t, *child)
+		assert.Contains(t, childSource, "var _to_bytes_into: int = 0\n")
+		assert.Contains(t, childSource, "var _to_bytes_into_2: String = \"\"\n")
+		assert.Contains(t, childSource, "\t_to_bytes_into_3(result)\n\treturn result\n")
+		assert.Contains(t, childSource, "func _to_bytes_into_3(result: PackedByteArray) -> void:\n")
+	})
+
+	t.Run("nested enums shadowing result, _result, and msg_offset mangle cleanly", func(t *testing.T) {
+		const schema = `syntax = "proto3";
+
+message Leaf {
+  enum _result {
+    RESULT_UNSPECIFIED = 0;
+  }
+}
+
+message Host {
+  enum result {
+    HOST_RESULT_UNSPECIFIED = 0;
+  }
+  enum msg_offset {
+    MSG_OFFSET_UNSPECIFIED = 0;
+  }
+  Leaf leaf = 1;
+}
+`
+		files := generateFromSource(t, schema, "into_shadow.proto")
+
+		leaf := findFile(files, "IntoShadowLeaf")
+		require.NotNil(t, leaf)
+		assert.Contains(t, mustSource(t, *leaf), "func _to_bytes_into(_result_2: PackedByteArray) -> void:\n\tpass\n")
+
+		host := findFile(files, "IntoShadowHost")
+		require.NotNil(t, host)
+		hostSource := mustSource(t, *host)
+		assert.Contains(t, hostSource, "var result_2: PackedByteArray = PackedByteArray()\n\t_to_bytes_into(result_2)\n\treturn result_2\n")
+		assert.Contains(t, hostSource, "func _to_bytes_into(result_2: PackedByteArray) -> void:\n")
+		assert.Contains(t, hostSource, "var msg_offset_2: int = ProtoCoreUtils.begin_length_delimited(result_2, 10)\n\t\t_leaf._to_bytes_into(result_2)\n\t\tProtoCoreUtils.end_length_delimited(result_2, msg_offset_2)\n")
 	})
 }
