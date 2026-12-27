@@ -2,7 +2,10 @@ package generator
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/cafecito-games/gdparser"
 	"github.com/cafecito-games/gdparser/format"
@@ -43,4 +46,56 @@ func Canonicalize(filename, source string) (string, error) {
 		formatted += "\n"
 	}
 	return formatted, nil
+}
+
+// RenderSources canonicalizes each GeneratedFile in files concurrently across
+// bounded workers and returns their rendered GDScript sources in the exact
+// input slice order. If one or more files fail to canonicalize, RenderSources
+// returns the error from the lowest failing index so diagnostics remain
+// deterministic.
+func RenderSources(files []GeneratedFile) ([]string, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	if len(files) == 1 {
+		source, err := files[0].Source()
+		if err != nil {
+			return nil, err
+		}
+		return []string{source}, nil
+	}
+
+	sources := make([]string, len(files))
+	renderErrors := make([]error, len(files))
+	workerCount := runtime.GOMAXPROCS(0)
+	if workerCount < 1 {
+		workerCount = 1
+	}
+	if workerCount > len(files) {
+		workerCount = len(files)
+	}
+
+	var nextIndex atomic.Int64
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(workerCount)
+	for worker := 0; worker < workerCount; worker++ {
+		go func() {
+			defer waitGroup.Done()
+			for {
+				index := int(nextIndex.Add(1) - 1)
+				if index >= len(files) {
+					return
+				}
+				sources[index], renderErrors[index] = files[index].Source()
+			}
+		}()
+	}
+	waitGroup.Wait()
+
+	for _, err := range renderErrors {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return sources, nil
 }

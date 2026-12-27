@@ -330,11 +330,10 @@ func TestGenerateToBytesScalar(t *testing.T) {
 		"var result: PackedByteArray = PackedByteArray()",
 		"# Field x",
 		"if _x != 0.0:",
-		"result.append_array(ProtoCoreUtils.encode_varint(13))",
-		"result.append_array(ProtoCoreUtils.encode_float(_x))",
+		"ProtoCoreUtils.append_float_field(result, 13, _x)",
 		"# Field z",
 		"if _z != 0.0:",
-		"result.append_array(ProtoCoreUtils.encode_varint(29))",
+		"ProtoCoreUtils.append_float_field(result, 29, _z)",
 		"return result",
 	} {
 		if !strings.Contains(out, want) {
@@ -385,26 +384,23 @@ func TestGenerateToBytesStringRepeatedMessageOneofMap(t *testing.T) {
 	for _, want := range []string{
 		"# Field username",
 		`if _username != "":`,
-		"var str_data: PackedByteArray = ProtoCoreUtils.encode_string(_username)",
+		"ProtoCoreUtils.append_string_field(result, 10, _username)",
 		"# Field position",
 		"if _position != null:",
-		"var msg_data: PackedByteArray = _position.to_bytes()",
+		"ProtoCoreUtils.append_bytes_field(result, 18, _position.to_bytes())",
 		"# Field inventory (repeated)",
 		"for item: String in _inventory:",
+		"ProtoCoreUtils.append_string_field(result, 26, item)",
 		"# Field email",
 		"var arm_value: String = get_email()",
-		`if arm_value != "":`,
+		"ProtoCoreUtils.append_string_field(result, 34, arm_value)",
 		"# Map field stats",
 		"for key: String in _stats:",
 		"var value: int = _stats[key]",
-		"# Build map entry",
-		"var entry: PackedByteArray = PackedByteArray()",
-		"# Entry field 1: key",
-		"var key_data: PackedByteArray = ProtoCoreUtils.encode_string(key)",
-		"# Entry field 2: value",
-		"entry.append_array(ProtoCoreUtils.encode_varint(value))",
-		"# Append entry to result",
-		"result.append_array(ProtoCoreUtils.encode_varint(42))",
+		"var entry_offset: int = ProtoCoreUtils.begin_length_delimited(result, 42)",
+		"ProtoCoreUtils.append_string_field(result, 10, key)",
+		"ProtoCoreUtils.append_varint_field(result, 16, value)",
+		"ProtoCoreUtils.end_length_delimited(result, entry_offset)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("to_bytes complex output missing fragment %q\n--- full output ---\n%s", want, out)
@@ -445,16 +441,14 @@ func TestGenerateFromBytesScalar(t *testing.T) {
 		"return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
 		"var tag: int = gdproto_varint_value",
 		"offset += gdproto_varint_size",
-		"var field_number: int = ProtoCoreUtils.get_field_number(tag)",
-		"var wire_type: int = ProtoCoreUtils.get_wire_type(tag)",
-		"match field_number:",
+		"match tag >> 3:",
 		"# Field x",
 		"if offset + 4 > end:",
 		"return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
-		"_x = ProtoCoreUtils.decode_float(data, offset)",
+		"_x = data.decode_float(offset)",
 		"offset += 4",
 		"# Skip unknown field",
-		"match wire_type:",
+		"match tag & 0x7:",
 		"return ProtoCoreUtils.ProtobufError.UNDEFINED_STATE",
 		"return ProtoCoreUtils.ProtobufError.NO_ERRORS",
 	} {
@@ -521,7 +515,7 @@ func TestGenerateFromBytesComplex(t *testing.T) {
 		"var entry_end: int = offset + length",
 		`var map_key: String = ""`,
 		"var map_value: int = 0",
-		"match entry_field_number:",
+		"match gdproto_varint_value >> 3:",
 		"# Entry key",
 		"map_key = ProtoCoreUtils.decode_string(data, entry_offset, str_len)",
 		"# Entry value",
@@ -736,10 +730,10 @@ message Hello {
 	}
 	out := mustSource(t, *f)
 	// Field 2 with wire type 0 (varint) → tag = (2 << 3) | 0 = 16.
-	if !strings.Contains(out, "encode_varint(16)") {
-		t.Errorf("expected encode_varint(16) for enum field 2; output:\n%s", out)
+	if !strings.Contains(out, "ProtoCoreUtils.append_varint_field(result, 16, _platform)") {
+		t.Errorf("expected append_varint_field(result, 16, _platform) for enum field 2; output:\n%s", out)
 	}
-	if strings.Contains(out, "encode_varint(18)") {
+	if strings.Contains(out, ", 18, _platform") {
 		t.Errorf("enum field is using length-delimited wire type 2 (tag 18); should be varint (tag 16)")
 	}
 }
@@ -882,10 +876,10 @@ func TestGenerateMapEnumUsesVarintPaths(t *testing.T) {
 		t.Fatalf("missing MapEnumUses; got %v", classNames(files))
 	}
 	got := mustSource(t, *f)
-	if !strings.Contains(got, "entry.append_array(ProtoCoreUtils.encode_varint(value))") {
+	if !strings.Contains(got, "ProtoCoreUtils.append_varint_field(result, 16, value)") {
 		t.Fatalf("missing enum varint serialization path:\n%s", got)
 	}
-	if strings.Contains(got, "var value_msg_data: PackedByteArray = value.to_bytes()") {
+	if strings.Contains(got, "value.to_bytes()") {
 		t.Fatalf("map enum value incorrectly serialized as message:\n%s", got)
 	}
 	if !strings.Contains(got, "map_value = gdproto_varint_value as MapEnumColor.Color") {
@@ -937,7 +931,7 @@ func TestGenerateMessageEnumNameCollisionDoesNotUseEnumPaths(t *testing.T) {
 	if strings.Contains(got, "func set_status(value: CollisionBStatus) -> void:") {
 		t.Fatalf("message field incorrectly treated as enum/scalar:\n%s", got)
 	}
-	if strings.Contains(got, "encode_varint(_status)") {
+	if strings.Contains(got, "append_varint_field(result, 8, _status)") || strings.Contains(got, "encode_varint(_status)") {
 		t.Fatalf("message field incorrectly serialized as enum varint:\n%s", got)
 	}
 }
@@ -1191,7 +1185,7 @@ message Unit {
 	require.NotNil(t, f, "missing GameUnit; got %v", classNames(files))
 	got := mustSource(t, *f)
 
-	assert.Contains(t, got, "entry.append_array(ProtoCoreUtils.encode_varint(value))",
+	assert.Contains(t, got, "ProtoCoreUtils.append_varint_field(result, 16, value)",
 		"map value typed as an unqualified top-level enum should serialize as a varint\n%s", got)
 	assert.NotContains(t, got, "value.to_bytes()",
 		"map value typed as an unqualified top-level enum was treated as a message\n%s", got)
@@ -1512,18 +1506,19 @@ message Everything {
 		for _, want := range []string{
 			"if not gdproto_decode_varint(data, offset, end):\n\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
 			"var tag: int = gdproto_varint_value\n\t\toffset += gdproto_varint_size",
+			"match tag >> 3:",
 			"if not gdproto_decode_varint(data, offset, end):\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND",
 			"return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
 			"if not gdproto_decode_varint(data, entry_offset, entry_end):",
-			"var entry_tag: int = gdproto_varint_value\n\t\t\t\t\tentry_offset += gdproto_varint_size",
+			"match gdproto_varint_value >> 3:",
 			"if gdproto_varint_value < 0 or gdproto_varint_value > end - offset:\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\t\toffset += gdproto_varint_value",
-			"_v_sint32 = ProtoCoreUtils.decode_zigzag32(gdproto_varint_value)",
+			"_v_sint32 = gdproto_varint_value >> 1 ^ -(gdproto_varint_value & 0x1)",
 			"_v_sint64 = ProtoCoreUtils.decode_zigzag64(gdproto_varint_value)",
-			"_rep_sint32.append(ProtoCoreUtils.decode_zigzag32(gdproto_varint_value))",
+			"_rep_sint32.append(gdproto_varint_value >> 1 ^ -(gdproto_varint_value & 0x1))",
 			"_rep_sint64.append(ProtoCoreUtils.decode_zigzag64(gdproto_varint_value))",
 			"_rep_enum.append(gdproto_varint_value as EverythingMode.Mode)",
 			"map_key = ProtoCoreUtils.decode_zigzag64(gdproto_varint_value)",
-			"map_value = ProtoCoreUtils.decode_zigzag32(gdproto_varint_value)",
+			"map_value = gdproto_varint_value >> 1 ^ -(gdproto_varint_value & 0x1)",
 			"var str_len: int = gdproto_varint_value",
 			"var byte_len: int = gdproto_varint_value",
 			"var msg_len: int = gdproto_varint_value",

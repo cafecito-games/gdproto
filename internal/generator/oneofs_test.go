@@ -288,9 +288,9 @@ message AllDecode {
 		assignment string
 	}{
 		{"_select_choice_2(ChoiceOneOf.INT_ARM)", "_choice_storage = gdproto_varint_value"},
-		{"_select_choice_2(ChoiceOneOf.SINT_ARM)", "_choice_storage = ProtoCoreUtils.decode_zigzag32(gdproto_varint_value)"},
-		{"_select_choice_2(ChoiceOneOf.FIXED_ARM)", "_choice_storage = ProtoCoreUtils.decode_fixed32(data, offset)"},
-		{"_select_choice_2(ChoiceOneOf.FLOAT_ARM)", "_choice_storage = ProtoCoreUtils.decode_float(data, offset)"},
+		{"_select_choice_2(ChoiceOneOf.SINT_ARM)", "_choice_storage = gdproto_varint_value >> 1 ^ -(gdproto_varint_value & 0x1)"},
+		{"_select_choice_2(ChoiceOneOf.FIXED_ARM)", "_choice_storage = data.decode_u32(offset)"},
+		{"_select_choice_2(ChoiceOneOf.FLOAT_ARM)", "_choice_storage = data.decode_float(offset)"},
 		{"_select_choice_2(ChoiceOneOf.BOOL_ARM)", "_choice_storage = gdproto_varint_value != 0"},
 		{"_select_choice_2(ChoiceOneOf.STRING_ARM)", "_choice_storage = ProtoCoreUtils.decode_string(data, offset, length)"},
 		{"_select_choice_2(ChoiceOneOf.BYTES_ARM)", "_choice_storage = data.slice(offset, offset + length)"},

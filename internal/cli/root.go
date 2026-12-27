@@ -189,46 +189,38 @@ func runCompile(
 	}
 	validatorLog.Debug("validated")
 
-	imports := make([]generator.FileEntry, 0, len(importedFiles))
+	sourceName := sourceNameForCLI(inputPath)
+	allEntries := make([]generator.FileEntry, 0, 1+len(importedFiles))
+	allEntries = append(allEntries, generator.FileEntry{File: file, Filename: sourceName})
 	for _, imp := range importedFiles {
-		imports = append(imports, generator.FileEntry{File: imp.File, Filename: imp.Filename})
+		allEntries = append(allEntries, generator.FileEntry{File: imp.File, Filename: imp.Filename})
 	}
 
-	sourceName := sourceNameForCLI(inputPath)
-	files, err := generator.GenerateWithOptions(file, sourceName, imports, options)
+	schema, err := generator.NewSchema(allEntries)
+	if err != nil {
+		return err
+	}
+	files, err := schema.GenerateFile(0, options)
 	if err != nil {
 		return err
 	}
 	generatorLog.Debug("generated", "scripts", len(files))
 
-	rendered := make([]renderedOutputFile, 0, len(files)+2)
-	for _, generatedFile := range files {
-		source, err := generatedFile.Source()
-		if err != nil {
-			return err
-		}
-		rendered = append(rendered, renderedOutputFile{
-			filename: generatedFile.Filename,
-			source:   source,
-		})
-	}
+	pendingFiles := make([]generator.GeneratedFile, 0, len(files)+2)
+	pendingFiles = append(pendingFiles, files...)
 	if generator.HasMessages(file) {
-		allEntries := make([]generator.FileEntry, 0, 1+len(imports))
-		allEntries = append(allEntries, generator.FileEntry{File: file, Filename: sourceName})
-		allEntries = append(allEntries, imports...)
-		baseClasses, err := generator.GenerateRuntimeBaseClasses(allEntries)
-		if err != nil {
-			return err
-		}
-		for _, baseClass := range baseClasses {
-			source, err := baseClass.Source()
-			if err != nil {
-				return err
-			}
-			rendered = append(rendered, renderedOutputFile{
-				filename: baseClass.Filename,
-				source:   source,
-			})
+		pendingFiles = append(pendingFiles, schema.GenerateRuntimeBaseClasses()...)
+	}
+
+	renderedSources, err := generator.RenderSources(pendingFiles)
+	if err != nil {
+		return err
+	}
+	rendered := make([]renderedOutputFile, len(pendingFiles))
+	for i, generatedFile := range pendingFiles {
+		rendered[i] = renderedOutputFile{
+			filename: generatedFile.Filename,
+			source:   renderedSources[i],
 		}
 	}
 

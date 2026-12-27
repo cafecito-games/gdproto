@@ -193,3 +193,57 @@ func test_varint_edge_cases_and_truncation_errors():
 	var legacy_error: Dictionary[String, int] = ProtoCoreUtils.decode_varint(PackedByteArray([0x80]), 0)
 	expect_equal(legacy_error["value"], 0)
 	expect_equal(legacy_error["size"], -1)
+
+
+func test_varint_width_and_zigzag_boundaries_round_trip():
+	var varint_boundaries := [
+		0,
+		1,
+		127,
+		128,
+		300,
+		16383,
+		16384,
+		2097151,
+		2097152,
+		268435455,
+		268435456,
+		9223372036854775807,
+		-1,
+		-128,
+		-16384,
+		-9223372036854775808,
+	]
+	for boundary_value in varint_boundaries:
+		var message := ScalarsAllScalars.new()
+		message.set_v_int64(boundary_value)
+		message.set_v_sint64(boundary_value)
+		message.add_packed_ints(127)
+		message.add_packed_ints(128)
+		message.add_packed_ints(16383)
+		message.add_packed_ints(16384)
+		var decoded := ScalarsAllScalars.new()
+		expect_equal(decoded.from_bytes(message.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+		expect_equal(decoded.get_v_int64(), boundary_value)
+		expect_equal(decoded.get_v_sint64(), boundary_value)
+		expect_equal(decoded.get_packed_ints(), [127, 128, 16383, 16384] as Array[int])
+
+	for sint32_value in [0, 1, -1, 127, -128, 16383, -16384, 2147483647, -2147483648]:
+		var message := ScalarsAllScalars.new()
+		message.set_v_sint32(sint32_value)
+		var decoded := ScalarsAllScalars.new()
+		expect_equal(decoded.from_bytes(message.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+		expect_equal(decoded.get_v_sint32(), sint32_value)
+
+	var long_string := "x".repeat(300)
+	var long_bytes := PackedByteArray()
+	long_bytes.resize(300)
+	long_bytes[0] = 0x42
+	long_bytes[299] = 0x99
+	var large_payload_message := ScalarsAllScalars.new()
+	large_payload_message.set_v_string(long_string)
+	large_payload_message.set_v_bytes(long_bytes)
+	var decoded_large := ScalarsAllScalars.new()
+	expect_equal(decoded_large.from_bytes(large_payload_message.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_large.get_v_string(), long_string)
+	expect_equal(decoded_large.get_v_bytes(), long_bytes)

@@ -179,49 +179,99 @@ func buildBaseClassDecodeVarint(names BaseClassNames) gdast.Node {
 		},
 		ReturnType: "bool",
 		Body: []gdast.Statement{
-			gdast.Var("result", "int", gdast.Lit(0)),
-			gdast.Var("shift", "int", gdast.Lit(0)),
-			gdast.Var("size", "int", gdast.Lit(0)),
-			gdast.EmptyLine{},
-			gdast.WhileStatement{
-				Condition: gdast.Lt(
-					gdast.Add(gdast.V("offset"), gdast.V("size")),
-					gdast.V("limit"),
-				),
+			gdast.IfStatement{
+				Condition: gdast.Ge(gdast.V("offset"), gdast.V("limit")),
+				Body: []gdast.Statement{
+					gdast.Assign(varintValue, gdast.Lit(0)),
+					gdast.Assign(varintSize, gdast.Lit(-1)),
+					gdast.Ret(gdast.Lit(false)),
+				},
+			},
+			gdast.Var(
+				"first_byte",
+				"int",
+				gdast.Subscript{Object: gdast.V("data"), Key: gdast.V("offset")},
+			),
+			gdast.IfStatement{
+				Condition: gdast.Lt(gdast.V("first_byte"), gdast.Hex(0x80)),
+				Body: []gdast.Statement{
+					gdast.Assign(varintValue, gdast.V("first_byte")),
+					gdast.Assign(varintSize, gdast.Lit(1)),
+					gdast.Ret(gdast.Lit(true)),
+				},
+			},
+			gdast.Var(
+				"result",
+				"int",
+				gdast.BinaryOp{Left: gdast.V("first_byte"), Op: "&", Right: gdast.Hex(0x7f)},
+			),
+			gdast.Var("cursor", "int", gdast.Add(gdast.V("offset"), gdast.Lit(1))),
+			gdast.IfStatement{
+				Condition: gdast.Lt(gdast.V("cursor"), gdast.V("limit")),
 				Body: []gdast.Statement{
 					gdast.Var(
-						"current_byte",
+						"second_byte",
 						"int",
-						gdast.Subscript{
-							Object: gdast.V("data"),
-							Key:    gdast.Add(gdast.V("offset"), gdast.V("size")),
-						},
+						gdast.Subscript{Object: gdast.V("data"), Key: gdast.V("cursor")},
 					),
-					gdast.Assign(
-						"result",
-						gdast.BinaryOp{
-							Left:  gdast.Paren(gdast.BinaryOp{Left: gdast.V("current_byte"), Op: "&", Right: gdast.Hex(0x7f)}),
-							Op:    "<<",
-							Right: gdast.V("shift"),
-						},
-						"|=",
-					),
-					gdast.Assign("size", gdast.Lit(1), "+="),
 					gdast.IfStatement{
-						Condition: gdast.Eq(
-							gdast.Paren(gdast.BinaryOp{Left: gdast.V("current_byte"), Op: "&", Right: gdast.Hex(0x80)}),
-							gdast.Lit(0),
-						),
+						Condition: gdast.Lt(gdast.V("second_byte"), gdast.Hex(0x80)),
 						Body: []gdast.Statement{
-							gdast.Assign(varintValue, gdast.V("result")),
-							gdast.Assign(varintSize, gdast.V("size")),
+							gdast.Assign(
+								varintValue,
+								gdast.BinaryOp{
+									Left:  gdast.V("result"),
+									Op:    "|",
+									Right: gdast.Paren(gdast.BinaryOp{Left: gdast.V("second_byte"), Op: "<<", Right: gdast.Lit(7)}),
+								},
+							),
+							gdast.Assign(varintSize, gdast.Lit(2)),
 							gdast.Ret(gdast.Lit(true)),
 						},
 					},
-					gdast.Assign("shift", gdast.Lit(7), "+="),
-					gdast.IfStatement{
-						Condition: gdast.Gt(gdast.V("shift"), gdast.Lit(63)),
-						Body:      []gdast.Statement{gdast.BreakStatement{}},
+					gdast.Assign(
+						"result",
+						gdast.BinaryOp{
+							Left:  gdast.Paren(gdast.BinaryOp{Left: gdast.V("second_byte"), Op: "&", Right: gdast.Hex(0x7f)}),
+							Op:    "<<",
+							Right: gdast.Lit(7),
+						},
+						"|=",
+					),
+					gdast.Assign("cursor", gdast.Lit(1), "+="),
+					gdast.Var("shift", "int", gdast.Lit(14)),
+					gdast.WhileStatement{
+						Condition: gdast.Lt(gdast.V("cursor"), gdast.V("limit")),
+						Body: []gdast.Statement{
+							gdast.Var(
+								"current_byte",
+								"int",
+								gdast.Subscript{Object: gdast.V("data"), Key: gdast.V("cursor")},
+							),
+							gdast.Assign(
+								"result",
+								gdast.BinaryOp{
+									Left:  gdast.Paren(gdast.BinaryOp{Left: gdast.V("current_byte"), Op: "&", Right: gdast.Hex(0x7f)}),
+									Op:    "<<",
+									Right: gdast.V("shift"),
+								},
+								"|=",
+							),
+							gdast.Assign("cursor", gdast.Lit(1), "+="),
+							gdast.IfStatement{
+								Condition: gdast.Lt(gdast.V("current_byte"), gdast.Hex(0x80)),
+								Body: []gdast.Statement{
+									gdast.Assign(varintValue, gdast.V("result")),
+									gdast.Assign(varintSize, gdast.Sub(gdast.V("cursor"), gdast.V("offset"))),
+									gdast.Ret(gdast.Lit(true)),
+								},
+							},
+							gdast.Assign("shift", gdast.Lit(7), "+="),
+							gdast.IfStatement{
+								Condition: gdast.Gt(gdast.V("shift"), gdast.Lit(63)),
+								Body:      []gdast.Statement{gdast.BreakStatement{}},
+							},
+						},
 					},
 				},
 			},

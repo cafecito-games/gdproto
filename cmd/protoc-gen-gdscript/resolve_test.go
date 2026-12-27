@@ -49,7 +49,7 @@ message Outer {
 				"func new_field()",
 				"_field.to_bytes()",
 			},
-			wantAbsent: []string{"ShadowMode", "0 as ", "encode_varint(_field)"},
+			wantAbsent: []string{"ShadowMode", "0 as ", "encode_varint(_field)", "append_varint_field("},
 		},
 		{
 			name: "nested enum shadows a top-level message",

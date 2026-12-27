@@ -118,3 +118,21 @@ func test_interleaved_nested_messages_and_map_truncation_errors():
 		CollectionsBag.new().from_bytes(PackedByteArray([0x22, 0x02, 0x0a, 0x80])),
 		ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND,
 	)
+
+
+func test_large_map_entries_exceeding_single_byte_length_prefix_round_trip():
+	var bag := CollectionsBag.new()
+	var large_value := "payload_segment_".repeat(16)
+	var large_item := CollectionsItemEntry.new()
+	large_item.set_id(16384)
+	large_item.set_name("nested_entry_".repeat(20))
+	bag.add_int_to_string(42, large_value)
+	bag.add_int_to_string(7, "short")
+	bag.add_string_to_message("large_entry", large_item)
+
+	var decoded := CollectionsBag.new()
+	expect_equal(decoded.from_bytes(bag.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded.get_int_to_string()[42], large_value)
+	expect_equal(decoded.get_int_to_string()[7], "short")
+	expect_equal(decoded.get_string_to_message()["large_entry"].get_id(), 16384)
+	expect_equal(decoded.get_string_to_message()["large_entry"].get_name(), large_item.get_name())

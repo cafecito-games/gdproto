@@ -178,92 +178,46 @@ func to_bytes() -> PackedByteArray:
 	var result: PackedByteArray = PackedByteArray()
 	# Field username
 	if _username != "":
-		result.append_array(ProtoCoreUtils.encode_varint(10))
-		var str_data: PackedByteArray = ProtoCoreUtils.encode_string(_username)
-		result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
-		result.append_array(str_data)
+		ProtoCoreUtils.append_string_field(result, 10, _username)
 	# Field level
 	if _level != 0:
-		result.append_array(ProtoCoreUtils.encode_varint(16))
-		result.append_array(ProtoCoreUtils.encode_varint(_level))
+		ProtoCoreUtils.append_varint_field(result, 16, _level)
 	# Field experience
 	if _experience != 0:
-		result.append_array(ProtoCoreUtils.encode_varint(24))
-		result.append_array(ProtoCoreUtils.encode_varint(_experience))
+		ProtoCoreUtils.append_varint_field(result, 24, _experience)
 	# Field status
 	if _status != 0:
-		result.append_array(ProtoCoreUtils.encode_varint(32))
-		result.append_array(ProtoCoreUtils.encode_varint(_status))
+		ProtoCoreUtils.append_varint_field(result, 32, _status)
 	# Field inventory (repeated)
 	for item: String in _inventory:
-		result.append_array(ProtoCoreUtils.encode_varint(42))
-		var str_data: PackedByteArray = ProtoCoreUtils.encode_string(item)
-		result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
-		result.append_array(str_data)
+		ProtoCoreUtils.append_string_field(result, 42, item)
 	# Field position
 	if _position != null:
-		result.append_array(ProtoCoreUtils.encode_varint(58))
-		var msg_data: PackedByteArray = _position.to_bytes()
-		result.append_array(ProtoCoreUtils.encode_varint(msg_data.size()))
-		result.append_array(msg_data)
+		ProtoCoreUtils.append_bytes_field(result, 58, _position.to_bytes())
 	# Oneof group contact
 	match _oneof_contact:
 		ContactOneOf.EMAIL:
 			# Field email
 			var arm_value: String = get_email()
-			result.append_array(ProtoCoreUtils.encode_varint(66))
-			var str_data: PackedByteArray = ProtoCoreUtils.encode_string(arm_value)
-			result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
-			result.append_array(str_data)
+			ProtoCoreUtils.append_string_field(result, 66, arm_value)
 		ContactOneOf.DISCORD:
 			# Field discord
 			var arm_value: String = get_discord()
-			result.append_array(ProtoCoreUtils.encode_varint(74))
-			var str_data: PackedByteArray = ProtoCoreUtils.encode_string(arm_value)
-			result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
-			result.append_array(str_data)
+			ProtoCoreUtils.append_string_field(result, 74, arm_value)
 	# Map field stats
 	for key: String in _stats:
 		var value: int = _stats[key]
-
-		# Build map entry
-		var entry: PackedByteArray = PackedByteArray()
-
-		# Entry field 1: key
-		entry.append_array(ProtoCoreUtils.encode_varint(10))
-		var key_data: PackedByteArray = ProtoCoreUtils.encode_string(key)
-		entry.append_array(ProtoCoreUtils.encode_varint(key_data.size()))
-		entry.append_array(key_data)
-
-		# Entry field 2: value
-		entry.append_array(ProtoCoreUtils.encode_varint(16))
-		entry.append_array(ProtoCoreUtils.encode_varint(value))
-
-		# Append entry to result
-		result.append_array(ProtoCoreUtils.encode_varint(50))
-		result.append_array(ProtoCoreUtils.encode_varint(entry.size()))
-		result.append_array(entry)
+		var entry_offset: int = ProtoCoreUtils.begin_length_delimited(result, 50)
+		ProtoCoreUtils.append_string_field(result, 10, key)
+		ProtoCoreUtils.append_varint_field(result, 16, value)
+		ProtoCoreUtils.end_length_delimited(result, entry_offset)
 	# Map field status_effects
 	for key: String in _status_effects:
 		var value: ExamplePlayerStatus.PlayerStatus = _status_effects[key]
-
-		# Build map entry
-		var entry: PackedByteArray = PackedByteArray()
-
-		# Entry field 1: key
-		entry.append_array(ProtoCoreUtils.encode_varint(10))
-		var key_data: PackedByteArray = ProtoCoreUtils.encode_string(key)
-		entry.append_array(ProtoCoreUtils.encode_varint(key_data.size()))
-		entry.append_array(key_data)
-
-		# Entry field 2: value
-		entry.append_array(ProtoCoreUtils.encode_varint(16))
-		entry.append_array(ProtoCoreUtils.encode_varint(value))
-
-		# Append entry to result
-		result.append_array(ProtoCoreUtils.encode_varint(82))
-		result.append_array(ProtoCoreUtils.encode_varint(entry.size()))
-		result.append_array(entry)
+		var entry_offset: int = ProtoCoreUtils.begin_length_delimited(result, 82)
+		ProtoCoreUtils.append_string_field(result, 10, key)
+		ProtoCoreUtils.append_varint_field(result, 16, value)
+		ProtoCoreUtils.end_length_delimited(result, entry_offset)
 	return result
 
 
@@ -282,10 +236,7 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 		var tag: int = gdproto_varint_value
 		offset += gdproto_varint_size
 
-		var field_number: int = ProtoCoreUtils.get_field_number(tag)
-		var wire_type: int = ProtoCoreUtils.get_wire_type(tag)
-
-		match field_number:
+		match tag >> 3:
 			1:
 				# Field username
 				if not gdproto_decode_varint(data, offset, end):
@@ -359,11 +310,9 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				while entry_offset < entry_end:
 					if not gdproto_decode_varint(data, entry_offset, entry_end):
 						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-					var entry_tag: int = gdproto_varint_value
 					entry_offset += gdproto_varint_size
-					var entry_field_number: int = ProtoCoreUtils.get_field_number(entry_tag)
 
-					match entry_field_number:
+					match gdproto_varint_value >> 3:
 						1:
 							# Entry key
 							if not gdproto_decode_varint(data, entry_offset, entry_end):
@@ -404,11 +353,9 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				while entry_offset < entry_end:
 					if not gdproto_decode_varint(data, entry_offset, entry_end):
 						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-					var entry_tag: int = gdproto_varint_value
 					entry_offset += gdproto_varint_size
-					var entry_field_number: int = ProtoCoreUtils.get_field_number(entry_tag)
 
-					match entry_field_number:
+					match gdproto_varint_value >> 3:
 						1:
 							# Entry key
 							if not gdproto_decode_varint(data, entry_offset, entry_end):
@@ -452,7 +399,7 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				offset += length
 			_:
 				# Skip unknown field
-				match wire_type:
+				match tag & 0x7:
 					0:  # Varint
 						if not gdproto_decode_varint(data, offset, end):
 							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
