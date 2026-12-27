@@ -129,10 +129,12 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		}
 	}
 
+	rangeMethodName := g.fromBytesRangeName(m)
 	serialization := []gdast.Node{
 		gdast.Comment{Text: "Serialization"},
 		g.generateToBytes(m, accessorNames, declarationNamespace),
-		g.generateFromBytes(m, declarationNamespace),
+		g.generateFromBytes(rangeMethodName),
+		g.generateFromBytesRange(m, rangeMethodName, declarationNamespace),
 	}
 	if g.options.EmitTextFormat {
 		bytesLocals := g.allocateFromTextBytesLocals(m, resource, accessorNames)

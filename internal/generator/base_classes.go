@@ -47,17 +47,22 @@ var reservedMessageRuntimeClassNames = []string{
 // configurations, even for schemas that do not exercise every field shape.
 var reservedGeneratedMethodLocals = []string{
 	"_data",
+	"_end",
 	"_indent_level",
+	"_start",
 	"_text",
 	"all_staged",
 	"arm_case",
 	"arm_value",
 	"byte_len",
+	"current_byte",
 	"data",
 	"depth",
+	"end",
 	"end_offset",
 	"entry",
 	"entry_data",
+	"entry_end",
 	"entry_field",
 	"entry_field_number",
 	"entry_key",
@@ -86,6 +91,7 @@ var reservedGeneratedMethodLocals = []string{
 	"key_data",
 	"key_msg_data",
 	"length",
+	"limit",
 	"map_key",
 	"map_value",
 	"msg_data",
@@ -105,6 +111,9 @@ var reservedGeneratedMethodLocals = []string{
 	"pos",
 	"property",
 	"result",
+	"shift",
+	"size",
+	"start",
 	"str_data",
 	"str_len",
 	"str_result",
@@ -166,6 +175,7 @@ func buildBaseClassDecodeVarint(names BaseClassNames) gdast.Node {
 		Parameters: []gdast.Parameter{
 			{Name: "data", TypeHint: "PackedByteArray"},
 			{Name: "offset", TypeHint: "int"},
+			{Name: "limit", TypeHint: "int"},
 		},
 		ReturnType: "bool",
 		Body: []gdast.Statement{
@@ -176,7 +186,7 @@ func buildBaseClassDecodeVarint(names BaseClassNames) gdast.Node {
 			gdast.WhileStatement{
 				Condition: gdast.Lt(
 					gdast.Add(gdast.V("offset"), gdast.V("size")),
-					gdast.Call(gdast.Attr(gdast.V("data"), "size")),
+					gdast.V("limit"),
 				),
 				Body: []gdast.Statement{
 					gdast.Var(
@@ -523,6 +533,7 @@ func collectMessageDeclarationNamespace(
 	for identifier := range inspector.messageDeclarationNamespace(message, resource, accessors) {
 		used[identifier] = true
 	}
+	used[inspector.fromBytesRangeName(message)] = true
 
 	// Reserve `_<field>` for oneof arms as well: Resource messages rely on
 	// legacy `.tres`/`.res` per-arm `_<arm>` property names remaining

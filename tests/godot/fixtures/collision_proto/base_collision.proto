@@ -5,6 +5,11 @@ package collision;
 import "gdproto/options.proto";
 import "google/protobuf/timestamp.proto";
 
+message RangeCollidingChild {
+  int32 from_bytes_range = 1;
+  string from_bytes_range_2 = 2;
+}
+
 message PlainColliding {
   int64 varint_value = 1;
   int64 varint_value_2 = 2;
@@ -16,6 +21,9 @@ message PlainColliding {
   int32 gdproto_varint_size = 8;
   bool gdproto_decode_varint = 9;
   google.protobuf.Timestamp updated_at = 10;
+  RangeCollidingChild range_child = 11;
+  repeated RangeCollidingChild repeated_range_children = 12;
+  map<string, RangeCollidingChild> mapped_range_children = 13;
 }
 
 message StoredColliding {
@@ -31,5 +39,8 @@ message StoredColliding {
   oneof choice {
     int32 count = 4;
     string label = 5;
+    RangeCollidingChild nested_range = 9;
   }
+
+  int32 from_bytes_range = 10;
 }

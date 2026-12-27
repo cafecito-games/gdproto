@@ -33,6 +33,10 @@ type declaration struct {
 	// parentName is the package-qualified proto name of the enclosing
 	// message, or "" when the declaration sits at file scope.
 	parentName string
+	// message is the AST node of a message declaration. It lets callers compute
+	// per-message generated identifiers (such as private range-decode helpers)
+	// directly from the target message declaration.
+	message *ast.Message
 	// enum is the AST node of an enum declaration. It lets consumers that
 	// need the bound enum's values read them from the binding instead of
 	// searching for an enum by name, which cannot distinguish same-named
@@ -91,6 +95,7 @@ func (index *declarationIndex) addMessage(m *ast.Message, fullName, parentName s
 		fullName:        fullName,
 		name:            m.Name,
 		parentName:      parentName,
+		message:         m,
 		declaredLocally: local,
 	})
 	for _, e := range m.NestedEnums {

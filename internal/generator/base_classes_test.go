@@ -142,8 +142,9 @@ message Sample {
 		for _, source := range []string{protoMessageSource, protoResourceSource} {
 			assert.Contains(t, source, "var gdproto_varint_value: int = 0\n")
 			assert.Contains(t, source, "var gdproto_varint_size: int = 0\n")
-			assert.Contains(t, source, "func gdproto_decode_varint(data: PackedByteArray, offset: int) -> bool:\n")
-			assert.Contains(t, source, "while offset + size < data.size():\n")
+			assert.Contains(t, source, "func gdproto_decode_varint(data: PackedByteArray, offset: int, limit: int) -> bool:\n")
+			assert.Contains(t, source, "while offset + size < limit:\n")
+			assert.NotContains(t, source, ".size()")
 			assert.Contains(t, source, "result |= (current_byte & 0x7f) << shift\n")
 			assert.Contains(t, source, "if shift > 63:\n\t\t\tbreak\n")
 			assert.Contains(t, source, "\tgdproto_varint_value = 0\n\tgdproto_varint_size = -1\n\treturn false\n")
@@ -165,7 +166,7 @@ message Sample {
 			"var _gdproto_decode_varint: bool = false\n",
 			"func set_gdproto_varint_value(value: int) -> void:\n\t_gdproto_varint_value = value",
 			"func get_gdproto_varint_value() -> int:\n\treturn _gdproto_varint_value",
-			"if not gdproto_decode_varint(data, offset):",
+			"if not gdproto_decode_varint(data, offset, end):",
 			"var tag: int = gdproto_varint_value",
 			"offset += gdproto_varint_size",
 			"_varint_value = gdproto_varint_value",
@@ -310,7 +311,9 @@ message StoredParent {
 	emptyPlainSource := mustSource(t, *emptyPlain)
 	assert.Contains(t, emptyPlainSource, "extends ProtoMessage\n")
 	assert.Contains(t, emptyPlainSource, "func to_bytes() -> PackedByteArray:\n")
-	assert.Contains(t, emptyPlainSource, "func from_bytes(_data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:\n")
+	assert.Contains(t, emptyPlainSource, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:\n")
+	assert.Contains(t, emptyPlainSource, "\treturn _from_bytes_range(data, 0, data.size())\n")
+	assert.Contains(t, emptyPlainSource, "func _from_bytes_range(\n\t\t_data: PackedByteArray,\n\t\t_start: int,\n\t\t_end: int\n) -> ProtoCoreUtils.ProtobufError:\n")
 	assert.Contains(t, emptyPlainSource, "func to_text(_indent_level: int = 0) -> String:\n")
 	assert.Contains(t, emptyPlainSource, "func from_text(_text: String) -> ProtoCoreUtils.ProtobufError:\n")
 	assert.Contains(t, emptyPlainSource, "func _to_string() -> String:\n")
@@ -320,7 +323,9 @@ message StoredParent {
 	emptyStoredSource := mustSource(t, *emptyStored)
 	assert.Contains(t, emptyStoredSource, "extends ProtoResourceMessage\n")
 	assert.Contains(t, emptyStoredSource, "func to_bytes() -> PackedByteArray:\n")
-	assert.Contains(t, emptyStoredSource, "func from_bytes(_data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:\n")
+	assert.Contains(t, emptyStoredSource, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:\n")
+	assert.Contains(t, emptyStoredSource, "\treturn _from_bytes_range(data, 0, data.size())\n")
+	assert.Contains(t, emptyStoredSource, "func _from_bytes_range(\n\t\t_data: PackedByteArray,\n\t\t_start: int,\n\t\t_end: int\n) -> ProtoCoreUtils.ProtobufError:\n")
 
 	plainParent := findFile(files, "HierarchyPlainParent")
 	require.NotNil(t, plainParent)
@@ -742,6 +747,41 @@ message SetMapResource {
 			assert.Equal(t, fixedLocal+"_2", minimalNames.Resolve(fixedLocal),
 				"fixed local %q must be reserved even on schemas without that field shape", fixedLocal)
 		}
+	})
+
+	t.Run("custom base class spec colliding with range decode method mangles cleanly", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
+message CollideRange {
+  int32 from_bytes_range = 1;
+}`, "collide_range.proto")
+		specs := []generator.BaseClassMemberSpec{
+			{
+				PreferredName: "_from_bytes_range",
+				Build: func(names generator.BaseClassNames) gdast.Node {
+					return gdast.VarDeclaration{
+						Name:         names.Resolve("_from_bytes_range"),
+						TypeHint:     "int",
+						InitialValue: gdast.Lit(0),
+					}
+				},
+			},
+		}
+		files, names, err := generator.GenerateWithBaseClassSpecs(
+			file,
+			"collide_range.proto",
+			nil,
+			generator.DefaultOptions(),
+			specs,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "_from_bytes_range_3", names.Resolve("_from_bytes_range"))
+
+		messageFile := findFile(files, "CollideRangeCollideRange")
+		require.NotNil(t, messageFile)
+		source := mustSource(t, *messageFile)
+		assert.Contains(t, source, "var _from_bytes_range: int = 0\n")
+		assert.Contains(t, source, "\treturn _from_bytes_range_2(data, 0, data.size())\n")
+		assert.Contains(t, source, "func _from_bytes_range_2(\n\t\tdata: PackedByteArray,\n\t\tstart: int,\n\t\tend: int\n) -> ProtoCoreUtils.ProtobufError:\n")
 	})
 }
 

@@ -269,11 +269,15 @@ func to_bytes() -> PackedByteArray:
 
 func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 	"""Deserialize message from bytes."""
-	var offset: int = 0
+	return _from_bytes_range(data, 0, data.size())
 
-	while offset < data.size():
+
+func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCoreUtils.ProtobufError:
+	var offset: int = start
+
+	while offset < end:
 		# Read field tag
-		if not gdproto_decode_varint(data, offset):
+		if not gdproto_decode_varint(data, offset, end):
 			return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 		var tag: int = gdproto_varint_value
 		offset += gdproto_varint_size
@@ -284,73 +288,76 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 		match field_number:
 			1:
 				# Field username
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 				offset += gdproto_varint_size
 				var length: int = gdproto_varint_value
-				if offset + length > data.size():
+				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_username = ProtoCoreUtils.decode_string(data, offset, length)
 				offset += length
 			2:
 				# Field level
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 				_level = gdproto_varint_value
 				offset += gdproto_varint_size
 			3:
 				# Field experience
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 				_experience = gdproto_varint_value
 				offset += gdproto_varint_size
 			4:
 				# Field status
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 				_status = gdproto_varint_value as ExamplePlayerStatus.PlayerStatus
 				offset += gdproto_varint_size
 			5:
 				# Field inventory
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 				offset += gdproto_varint_size
 				var length: int = gdproto_varint_value
-				if offset + length > data.size():
+				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_inventory.append(ProtoCoreUtils.decode_string(data, offset, length))
 				offset += length
 			7:
 				# Field position
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 				offset += gdproto_varint_size
 				var length: int = gdproto_varint_value
-				if offset + length > data.size():
+				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
-				var msg_data: PackedByteArray = data.slice(offset, offset + length)
 				_position = ExamplePlayerPosition.new()
-				var msg_result: ProtoCoreUtils.ProtobufError = _position.from_bytes(msg_data)
+				var msg_result: ProtoCoreUtils.ProtobufError = _position._from_bytes_range(
+						data,
+						offset,
+						offset + length
+				)
 				if msg_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:
 					return msg_result
 				offset += length
 			6:
 				# Map field stats
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 				offset += gdproto_varint_size
 				var length: int = gdproto_varint_value
-				if offset + length > data.size():
+				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 
-				var entry_data: PackedByteArray = data.slice(offset, offset + length)
-				var entry_offset: int = 0
+				var entry_offset: int = offset
+				var entry_end: int = offset + length
 
 				var map_key: String = ""
 				var map_value: int = 0
 
-				while entry_offset < entry_data.size():
-					if not gdproto_decode_varint(entry_data, entry_offset):
+				while entry_offset < entry_end:
+					if not gdproto_decode_varint(data, entry_offset, entry_end):
 						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 					var entry_tag: int = gdproto_varint_value
 					entry_offset += gdproto_varint_size
@@ -359,21 +366,17 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 					match entry_field_number:
 						1:
 							# Entry key
-							if not gdproto_decode_varint(entry_data, entry_offset):
+							if not gdproto_decode_varint(data, entry_offset, entry_end):
 								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 							entry_offset += gdproto_varint_size
 							var str_len: int = gdproto_varint_value
-							if entry_offset + str_len > entry_data.size():
+							if str_len < 0 or str_len > entry_end - entry_offset:
 								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
-							map_key = ProtoCoreUtils.decode_string(
-									entry_data,
-									entry_offset,
-									str_len
-							)
+							map_key = ProtoCoreUtils.decode_string(data, entry_offset, str_len)
 							entry_offset += str_len
 						2:
 							# Entry value
-							if not gdproto_decode_varint(entry_data, entry_offset):
+							if not gdproto_decode_varint(data, entry_offset, entry_end):
 								return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 							map_value = gdproto_varint_value
 							entry_offset += gdproto_varint_size
@@ -382,15 +385,15 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				offset += length
 			10:
 				# Map field status_effects
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 				offset += gdproto_varint_size
 				var length: int = gdproto_varint_value
-				if offset + length > data.size():
+				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 
-				var entry_data: PackedByteArray = data.slice(offset, offset + length)
-				var entry_offset: int = 0
+				var entry_offset: int = offset
+				var entry_end: int = offset + length
 
 				var map_key: String = ""
 				var map_value: ExamplePlayerStatus.PlayerStatus = (
@@ -398,8 +401,8 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 						as ExamplePlayerStatus.PlayerStatus
 				)
 
-				while entry_offset < entry_data.size():
-					if not gdproto_decode_varint(entry_data, entry_offset):
+				while entry_offset < entry_end:
+					if not gdproto_decode_varint(data, entry_offset, entry_end):
 						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 					var entry_tag: int = gdproto_varint_value
 					entry_offset += gdproto_varint_size
@@ -408,21 +411,17 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 					match entry_field_number:
 						1:
 							# Entry key
-							if not gdproto_decode_varint(entry_data, entry_offset):
+							if not gdproto_decode_varint(data, entry_offset, entry_end):
 								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 							entry_offset += gdproto_varint_size
 							var str_len: int = gdproto_varint_value
-							if entry_offset + str_len > entry_data.size():
+							if str_len < 0 or str_len > entry_end - entry_offset:
 								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
-							map_key = ProtoCoreUtils.decode_string(
-									entry_data,
-									entry_offset,
-									str_len
-							)
+							map_key = ProtoCoreUtils.decode_string(data, entry_offset, str_len)
 							entry_offset += str_len
 						2:
 							# Entry value
-							if not gdproto_decode_varint(entry_data, entry_offset):
+							if not gdproto_decode_varint(data, entry_offset, entry_end):
 								return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 							map_value = gdproto_varint_value as ExamplePlayerStatus.PlayerStatus
 							entry_offset += gdproto_varint_size
@@ -431,22 +430,22 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				offset += length
 			8:
 				# Field email
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 				offset += gdproto_varint_size
 				var length: int = gdproto_varint_value
-				if offset + length > data.size():
+				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_select_contact(ContactOneOf.EMAIL)
 				_contact_storage = ProtoCoreUtils.decode_string(data, offset, length)
 				offset += length
 			9:
 				# Field discord
-				if not gdproto_decode_varint(data, offset):
+				if not gdproto_decode_varint(data, offset, end):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
 				offset += gdproto_varint_size
 				var length: int = gdproto_varint_value
-				if offset + length > data.size():
+				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_select_contact(ContactOneOf.DISCORD)
 				_contact_storage = ProtoCoreUtils.decode_string(data, offset, length)
@@ -455,16 +454,23 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				# Skip unknown field
 				match wire_type:
 					0:  # Varint
-						if not gdproto_decode_varint(data, offset):
+						if not gdproto_decode_varint(data, offset, end):
 							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
 						offset += gdproto_varint_size
 					1:  # Fixed64
+						if offset + 8 > end:
+							return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
 						offset += 8
 					2:  # Length-delimited
-						if not gdproto_decode_varint(data, offset):
+						if not gdproto_decode_varint(data, offset, end):
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-						offset += gdproto_varint_size + gdproto_varint_value
+						offset += gdproto_varint_size
+						if gdproto_varint_value < 0 or gdproto_varint_value > end - offset:
+							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
+						offset += gdproto_varint_value
 					5:  # Fixed32
+						if offset + 4 > end:
+							return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
 						offset += 4
 					_:
 						return ProtoCoreUtils.ProtobufError.UNDEFINED_STATE
