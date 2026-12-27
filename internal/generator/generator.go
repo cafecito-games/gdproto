@@ -126,6 +126,7 @@ func newGenerator(
 		oneofSetterNames:      map[*ast.Oneof]string{},
 		oneofLegacyStoreNames: map[*ast.Oneof]string{},
 		oneofLegacyClearNames: map[*ast.Oneof]string{},
+		fromBytesRangeNames:   map[*ast.Message]string{},
 	}
 }
 
@@ -140,6 +141,7 @@ type generator struct {
 	oneofSetterNames      map[*ast.Oneof]string
 	oneofLegacyStoreNames map[*ast.Oneof]string
 	oneofLegacyClearNames map[*ast.Oneof]string
+	fromBytesRangeNames   map[*ast.Message]string
 	file                  *ast.ProtoFile
 	sourceName            string
 	prefix                string

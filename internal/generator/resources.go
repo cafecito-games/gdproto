@@ -7,7 +7,10 @@ import (
 	"github.com/cafecito-games/gdproto/internal/ast"
 )
 
-const resourceOptionKey = "(gdproto.resource)"
+const (
+	resourceOptionKey           = "(gdproto.resource)"
+	preferredFromBytesRangeName = "_from_bytes_range"
+)
 
 // resourceNativeMethods contains inherited Object, RefCounted, and Resource
 // method names that can collide with gdproto's field accessor convention.
@@ -208,12 +211,26 @@ var reservedBaseProperties = []string{
 
 // fixedMessageDeclarationNamespace collects every fixed class-level identifier
 // declared or inherited on a generated message class prior to allocating
-// collision-safe synthesized private members (optional presence flags and oneof
-// tracking, storage, and transition helper identifiers).
+// collision-safe synthesized private members (optional presence flags, oneof
+// tracking/storage/transition helpers, and range-decode entry points).
 func (g *generator) fixedMessageDeclarationNamespace(
 	message *ast.Message,
 	resource bool,
 	accessors accessorNames,
+) map[string]bool {
+	return g.fixedMessageDeclarationNamespaceWithOptions(
+		message,
+		resource,
+		accessors,
+		g.options.EmitTextFormat,
+	)
+}
+
+func (g *generator) fixedMessageDeclarationNamespaceWithOptions(
+	message *ast.Message,
+	resource bool,
+	accessors accessorNames,
+	includeEnumTextHelpers bool,
 ) map[string]bool {
 	used := map[string]bool{}
 	for _, member := range reservedMessageMembers {
@@ -251,7 +268,7 @@ func (g *generator) fixedMessageDeclarationNamespace(
 	for _, preferred := range g.preferredAccessorNames(message) {
 		used[accessors.get(preferred)] = true
 	}
-	if g.options.EmitTextFormat {
+	if includeEnumTextHelpers {
 		for _, field := range g.collectEnumFields(message) {
 			used["_get_enum_name_"+field.Name] = true
 			used["_parse_enum_value_"+field.Name] = true
@@ -263,8 +280,8 @@ func (g *generator) fixedMessageDeclarationNamespace(
 // messageDeclarationNamespace collects every class-level identifier declared or
 // inherited on a generated message class, including regular and map backing
 // fields, optional presence flags, oneof enums/trackers/storage slots/helpers,
-// nested enums, public accessors, enum text helpers, and reserved
-// Object/Resource members.
+// range-decoding entry points, nested enums, public accessors, enum text
+// helpers, and reserved Object/Resource members.
 func (g *generator) messageDeclarationNamespace(
 	message *ast.Message,
 	resource bool,
@@ -298,13 +315,168 @@ func (g *generator) messageDeclarationNamespace(
 	if resource && len(message.Oneofs) > 0 {
 		used[g.legacyOneofVar(message)] = true
 	}
+	used[g.fromBytesRangeName(message)] = true
 	return used
 }
 
+type synthesizedMessageNames struct {
+	fieldStorageNames     map[*ast.Field]string
+	mapStorageNames       map[*ast.MapField]string
+	presenceNames         map[*ast.Field]string
+	oneofTrackingNames    map[*ast.Oneof]string
+	oneofStorageNames     map[*ast.Oneof]string
+	oneofHelperNames      map[*ast.Oneof]string
+	legacyOneofName       string
+	oneofSetterNames      map[*ast.Oneof]string
+	oneofLegacyStoreNames map[*ast.Oneof]string
+	oneofLegacyClearNames map[*ast.Oneof]string
+	fromBytesRangeName    string
+}
+
+func (g *generator) computeSynthesizedMessageNames(
+	message *ast.Message,
+	resource bool,
+	accessors accessorNames,
+) synthesizedMessageNames {
+	used := g.fixedMessageDeclarationNamespaceWithOptions(message, resource, accessors, true)
+
+	// On Resource messages, legacy `.tres`/`.res` files written before single-slot
+	// storage persisted per-arm properties named `_<arm>`. Keep those property
+	// names unallocated on the class so Godot routes them to `_set` during load.
+	if resource {
+		for _, oneof := range message.Oneofs {
+			for _, field := range oneof.Fields {
+				used["_"+field.Name] = true
+			}
+		}
+	}
+
+	preferredSynthesized := map[string]bool{
+		preferredFromBytesRangeName: true,
+	}
+	for _, field := range message.Fields {
+		if tracksScalarPresence(field) {
+			preferredSynthesized["_has_"+field.Name] = true
+		}
+	}
+	if resource && len(message.Oneofs) > 0 {
+		preferredSynthesized[legacyOneofStoragePreferredName] = true
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name == "" {
+			continue
+		}
+		preferredSynthesized[oneofTrackingPreferredName(oneof.Name)] = true
+		preferredSynthesized[oneofStoragePreferredName(oneof.Name)] = true
+		preferredSynthesized[oneofTransitionHelperPreferredName(oneof.Name)] = true
+		if resource {
+			preferredSynthesized[oneofSetterPreferredName(oneof.Name)] = true
+			preferredSynthesized[oneofLegacyStorePreferredName(oneof.Name)] = true
+			preferredSynthesized[oneofLegacyClearPreferredName(oneof.Name)] = true
+		}
+	}
+
+	claimSynthesizedName := func(preferred string) string {
+		candidate := preferred
+		if used[candidate] {
+			for suffix := 2; ; suffix++ {
+				candidate = preferred + "_" + strconv.Itoa(suffix)
+				if !used[candidate] && !preferredSynthesized[candidate] {
+					break
+				}
+			}
+		}
+		used[candidate] = true
+		return candidate
+	}
+
+	result := synthesizedMessageNames{
+		fieldStorageNames:     map[*ast.Field]string{},
+		mapStorageNames:       map[*ast.MapField]string{},
+		presenceNames:         map[*ast.Field]string{},
+		oneofTrackingNames:    map[*ast.Oneof]string{},
+		oneofStorageNames:     map[*ast.Oneof]string{},
+		oneofHelperNames:      map[*ast.Oneof]string{},
+		oneofSetterNames:      map[*ast.Oneof]string{},
+		oneofLegacyStoreNames: map[*ast.Oneof]string{},
+		oneofLegacyClearNames: map[*ast.Oneof]string{},
+	}
+
+	for _, field := range message.Fields {
+		if requiresRelocatedSetBackingVar(message, resource, field.Name) {
+			result.fieldStorageNames[field] = claimSynthesizedName("_set")
+		}
+	}
+	for _, mapField := range message.Maps {
+		if requiresRelocatedSetBackingVar(message, resource, mapField.Name) {
+			result.mapStorageNames[mapField] = claimSynthesizedName("_set")
+		}
+	}
+	for _, field := range message.Fields {
+		if !tracksScalarPresence(field) {
+			continue
+		}
+		result.presenceNames[field] = claimSynthesizedName("_has_" + field.Name)
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name == "" {
+			continue
+		}
+		result.oneofTrackingNames[oneof] = claimSynthesizedName(oneofTrackingPreferredName(oneof.Name))
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name == "" {
+			continue
+		}
+		result.oneofStorageNames[oneof] = claimSynthesizedName(oneofStoragePreferredName(oneof.Name))
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name == "" {
+			continue
+		}
+		result.oneofHelperNames[oneof] = claimSynthesizedName(oneofTransitionHelperPreferredName(oneof.Name))
+	}
+	if resource && len(message.Oneofs) > 0 {
+		result.legacyOneofName = claimSynthesizedName(legacyOneofStoragePreferredName)
+		for _, oneof := range message.Oneofs {
+			if oneof.Name == "" {
+				continue
+			}
+			result.oneofSetterNames[oneof] = claimSynthesizedName(oneofSetterPreferredName(oneof.Name))
+			result.oneofLegacyStoreNames[oneof] = claimSynthesizedName(oneofLegacyStorePreferredName(oneof.Name))
+			result.oneofLegacyClearNames[oneof] = claimSynthesizedName(oneofLegacyClearPreferredName(oneof.Name))
+		}
+	}
+
+	for nativeMethod := range resourceNativeMethods {
+		used[nativeMethod] = true
+	}
+	for _, oneof := range message.Oneofs {
+		for _, field := range oneof.Fields {
+			used["_"+field.Name] = true
+			if _, isScalar := scalarTypeMap[field.FieldType]; !isScalar {
+				if _, resolved := g.fieldResolution(field); !resolved {
+					reserveUnresolvedFieldNames(field, used)
+				}
+			}
+		}
+	}
+	for _, field := range message.Fields {
+		if _, isScalar := scalarTypeMap[field.FieldType]; !isScalar {
+			if _, resolved := g.fieldResolution(field); !resolved {
+				reserveUnresolvedFieldNames(field, used)
+			}
+		}
+	}
+	result.fromBytesRangeName = claimSynthesizedName(preferredFromBytesRangeName)
+	return result
+}
+
 // allocateMessageNames assigns deterministic, collision-safe private names for
-// optional presence flags and for each oneof group's discriminator, Variant
-// storage slot, transition helper, and (for Resource messages) legacy per-arm
-// property restore helpers against the message's complete declaration namespace.
+// optional presence flags, each oneof group's discriminator, Variant storage
+// slot, transition helper, Resource legacy per-arm restore helpers, and the
+// range-decoding entry point against the message's complete declaration
+// namespace.
 func (g *generator) allocateMessageNames(
 	message *ast.Message,
 	resource bool,
@@ -373,29 +545,6 @@ func (g *generator) allocateMessageNames(
 			}
 		}
 	}
-
-	used := g.fixedMessageDeclarationNamespace(message, resource, accessors)
-
-	// On Resource messages, legacy `.tres`/`.res` files written before single-slot
-	// storage persisted per-arm properties named `_<arm>`. Keep those property
-	// names unallocated on the class so Godot routes them to `_set` during load.
-	if resource {
-		for _, oneof := range message.Oneofs {
-			for _, field := range oneof.Fields {
-				used["_"+field.Name] = true
-			}
-		}
-	}
-
-	preferredSynthesized := map[string]bool{}
-	for _, field := range message.Fields {
-		if tracksScalarPresence(field) {
-			preferredSynthesized["_has_"+field.Name] = true
-		}
-	}
-	if resource && len(message.Oneofs) > 0 {
-		preferredSynthesized[legacyOneofStoragePreferredName] = true
-	}
 	for _, oneof := range message.Oneofs {
 		if oneof.Name == "" {
 			g.recordError(fmt.Errorf("message %q contains a oneof group with an empty name", message.Name))
@@ -404,73 +553,57 @@ func (g *generator) allocateMessageNames(
 		if len(oneof.Fields) == 0 {
 			g.recordError(fmt.Errorf("message %q oneof %q must contain at least one field", message.Name, oneof.Name))
 		}
-		preferredSynthesized[oneofTrackingPreferredName(oneof.Name)] = true
-		preferredSynthesized[oneofStoragePreferredName(oneof.Name)] = true
-		preferredSynthesized[oneofTransitionHelperPreferredName(oneof.Name)] = true
-		if resource {
-			preferredSynthesized[oneofSetterPreferredName(oneof.Name)] = true
-			preferredSynthesized[oneofLegacyStorePreferredName(oneof.Name)] = true
-			preferredSynthesized[oneofLegacyClearPreferredName(oneof.Name)] = true
-		}
 	}
 
-	claimSynthesizedName := func(preferred string) string {
-		candidate := preferred
-		if used[candidate] {
-			for suffix := 2; ; suffix++ {
-				candidate = preferred + "_" + strconv.Itoa(suffix)
-				if !used[candidate] && !preferredSynthesized[candidate] {
-					break
-				}
-			}
-		}
-		used[candidate] = true
-		return candidate
+	computed := g.computeSynthesizedMessageNames(message, resource, accessors)
+	for field, name := range computed.fieldStorageNames {
+		g.fieldStorageNames[field] = name
 	}
+	for mapField, name := range computed.mapStorageNames {
+		g.mapStorageNames[mapField] = name
+	}
+	for field, name := range computed.presenceNames {
+		g.presenceNames[field] = name
+	}
+	for oneof, name := range computed.oneofTrackingNames {
+		g.oneofTrackingNames[oneof] = name
+	}
+	for oneof, name := range computed.oneofStorageNames {
+		g.oneofStorageNames[oneof] = name
+	}
+	for oneof, name := range computed.oneofHelperNames {
+		g.oneofHelperNames[oneof] = name
+	}
+	if computed.legacyOneofName != "" {
+		g.legacyOneofNames[message] = computed.legacyOneofName
+	}
+	for oneof, name := range computed.oneofSetterNames {
+		g.oneofSetterNames[oneof] = name
+	}
+	for oneof, name := range computed.oneofLegacyStoreNames {
+		g.oneofLegacyStoreNames[oneof] = name
+	}
+	for oneof, name := range computed.oneofLegacyClearNames {
+		g.oneofLegacyClearNames[oneof] = name
+	}
+	g.fromBytesRangeNames[message] = computed.fromBytesRangeName
+}
 
-	for _, field := range message.Fields {
-		if requiresRelocatedSetBackingVar(message, resource, field.Name) {
-			g.fieldStorageNames[field] = claimSynthesizedName("_set")
-		}
+// fromBytesRangeName returns the deterministic private range-decoding entry
+// point identifier for message. Because it derives solely from message's own
+// declaration namespace and allocated base-class members, parent and child
+// decoders always agree on the child's range entry point across forward
+// references, imported files, and separate generation passes.
+func (g *generator) fromBytesRangeName(message *ast.Message) string {
+	if message == nil {
+		return preferredFromBytesRangeName
 	}
-	for _, mapField := range message.Maps {
-		if requiresRelocatedSetBackingVar(message, resource, mapField.Name) {
-			g.mapStorageNames[mapField] = claimSynthesizedName("_set")
-		}
+	if allocated, ok := g.fromBytesRangeNames[message]; ok && allocated != "" {
+		return allocated
 	}
-	for _, field := range message.Fields {
-		if !tracksScalarPresence(field) {
-			continue
-		}
-		g.presenceNames[field] = claimSynthesizedName("_has_" + field.Name)
-	}
-	for _, oneof := range message.Oneofs {
-		if oneof.Name == "" {
-			continue
-		}
-		g.oneofTrackingNames[oneof] = claimSynthesizedName(oneofTrackingPreferredName(oneof.Name))
-	}
-	for _, oneof := range message.Oneofs {
-		if oneof.Name == "" {
-			continue
-		}
-		g.oneofStorageNames[oneof] = claimSynthesizedName(oneofStoragePreferredName(oneof.Name))
-	}
-	for _, oneof := range message.Oneofs {
-		if oneof.Name == "" {
-			continue
-		}
-		g.oneofHelperNames[oneof] = claimSynthesizedName(oneofTransitionHelperPreferredName(oneof.Name))
-	}
-	if resource && len(message.Oneofs) > 0 {
-		g.legacyOneofNames[message] = claimSynthesizedName(legacyOneofStoragePreferredName)
-		for _, oneof := range message.Oneofs {
-			if oneof.Name == "" {
-				continue
-			}
-			g.oneofSetterNames[oneof] = claimSynthesizedName(oneofSetterPreferredName(oneof.Name))
-			g.oneofLegacyStoreNames[oneof] = claimSynthesizedName(oneofLegacyStorePreferredName(oneof.Name))
-			g.oneofLegacyClearNames[oneof] = claimSynthesizedName(oneofLegacyClearPreferredName(oneof.Name))
-		}
-	}
+	resource, _ := message.Options[resourceOptionKey].(bool)
+	accessors := g.allocateAccessorNames(message, resource)
+	computed := g.computeSynthesizedMessageNames(message, resource, accessors)
+	g.fromBytesRangeNames[message] = computed.fromBytesRangeName
+	return computed.fromBytesRangeName
 }

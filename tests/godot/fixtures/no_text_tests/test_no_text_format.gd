@@ -27,6 +27,22 @@ func test_text_format_methods_omitted_and_debug_string_preserved():
 	expect_equal(decoded_host.get_outer().get_middle().get_inner().get_value(), 123)
 	expect_equal(str(decoded_host).contains("outer:"), true)
 
+	var range_host := MessagesRangeBoundaryHost.new()
+	range_host.set_leading_marker(9)
+	range_host.new_child().set_note("in-place")
+	range_host.new_empty_child()
+	var mapped_child := MessagesRangeBoundaryChild.new()
+	mapped_child.set_code(33)
+	range_host.add_mapped_children("k", mapped_child)
+	range_host.set_trailing_marker(19)
+	var decoded_range_host := MessagesRangeBoundaryHost.new()
+	expect_equal(decoded_range_host.from_bytes(range_host.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_range_host.get_leading_marker(), 9)
+	expect_equal(decoded_range_host.get_child().get_note(), "in-place")
+	expect_equal(decoded_range_host.get_empty_child() != null, true)
+	expect_equal(decoded_range_host.get_mapped_children()["k"].get_code(), 33)
+	expect_equal(decoded_range_host.get_trailing_marker(), 19)
+
 
 func test_imported_messages_and_enums_binary_round_trip_without_text_format():
 	var event := EventEvent.new()

@@ -744,7 +744,7 @@ message Event {
 	if !strings.Contains(appWrapper, "var _gdproto_varint_value: int = 0") {
 		t.Fatalf("expected original _gdproto_varint_value field in AppEvent.pb.gd:\n%s", appWrapper)
 	}
-	if !strings.Contains(appWrapper, "if not gdproto_decode_varint(data, offset):") {
+	if !strings.Contains(appWrapper, "if not gdproto_decode_varint(data, offset, end):") {
 		t.Fatalf("expected invariant gdproto_decode_varint call in AppEvent.pb.gd:\n%s", appWrapper)
 	}
 }

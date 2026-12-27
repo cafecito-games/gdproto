@@ -78,7 +78,9 @@ func TestGenerateFieldlessMessageCollapsesMethods(t *testing.T) {
 	for _, want := range []string{
 		"func to_bytes() -> PackedByteArray:",
 		"\treturn PackedByteArray()",
-		"func from_bytes(_data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:",
+		"func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:",
+		"\treturn _from_bytes_range(data, 0, data.size())",
+		"func _from_bytes_range(\n\t\t_data: PackedByteArray,\n\t\t_start: int,\n\t\t_end: int\n) -> ProtoCoreUtils.ProtobufError:",
 		"func to_text(_indent_level: int = 0) -> String:",
 		"\treturn \"\"",
 		"func from_text(_text: String) -> ProtoCoreUtils.ProtobufError:",
@@ -434,10 +436,12 @@ func TestGenerateFromBytesScalar(t *testing.T) {
 	for _, want := range []string{
 		"func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:",
 		`"""Deserialize message from bytes."""`,
-		"var offset: int = 0",
-		"while offset < data.size():",
+		"return _from_bytes_range(data, 0, data.size())",
+		"func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCoreUtils.ProtobufError:",
+		"var offset: int = start",
+		"while offset < end:",
 		"# Read field tag",
-		"if not gdproto_decode_varint(data, offset):",
+		"if not gdproto_decode_varint(data, offset, end):",
 		"return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
 		"var tag: int = gdproto_varint_value",
 		"offset += gdproto_varint_size",
@@ -445,7 +449,7 @@ func TestGenerateFromBytesScalar(t *testing.T) {
 		"var wire_type: int = ProtoCoreUtils.get_wire_type(tag)",
 		"match field_number:",
 		"# Field x",
-		"if offset + 4 > data.size():",
+		"if offset + 4 > end:",
 		"return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
 		"_x = ProtoCoreUtils.decode_float(data, offset)",
 		"offset += 4",
@@ -499,28 +503,29 @@ func TestGenerateFromBytesComplex(t *testing.T) {
 		"# Field username",
 		"_username = ProtoCoreUtils.decode_string(data, offset, length)",
 		"# Field level",
-		"if not gdproto_decode_varint(data, offset):",
+		"if not gdproto_decode_varint(data, offset, end):",
 		"_level = gdproto_varint_value",
 		"offset += gdproto_varint_size",
 		"# Field position",
 		"_position = ExamplePosition.new()",
-		"var msg_result: ProtoCoreUtils.ProtobufError = _position.from_bytes(msg_data)",
+		"var msg_result: ProtoCoreUtils.ProtobufError = _position._from_bytes_range(data, offset, offset + length)",
 		"if msg_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:",
 		"# Field inventory",
 		"_inventory.append(ProtoCoreUtils.decode_string(data, offset, length))",
 		"# Field friends",
 		"var msg_item: ExamplePlayer = ExamplePlayer.new()",
+		"var msg_result: ProtoCoreUtils.ProtobufError = msg_item._from_bytes_range(data, offset, offset + length)",
 		"_friends.append(msg_item)",
 		"# Map field stats",
-		"var entry_data: PackedByteArray = data.slice(offset, offset + length)",
-		"var entry_offset: int = 0",
+		"var entry_offset: int = offset",
+		"var entry_end: int = offset + length",
 		`var map_key: String = ""`,
 		"var map_value: int = 0",
 		"match entry_field_number:",
 		"# Entry key",
-		"map_key = ProtoCoreUtils.decode_string(entry_data, entry_offset, str_len)",
+		"map_key = ProtoCoreUtils.decode_string(data, entry_offset, str_len)",
 		"# Entry value",
-		"if not gdproto_decode_varint(entry_data, entry_offset):",
+		"if not gdproto_decode_varint(data, entry_offset, entry_end):",
 		"map_value = gdproto_varint_value",
 		"entry_offset += gdproto_varint_size",
 		"_stats[map_key] = map_value",
@@ -1495,20 +1500,23 @@ message Everything {
 		require.NotNil(t, everything)
 		rendered := mustSource(t, *everything)
 
-		fromBytesBody := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+		fromBytesDelegation := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+		assert.Contains(t, fromBytesDelegation, "\treturn _from_bytes_range(data, 0, data.size())")
+
+		fromBytesBody := extractFunctionBody(t, rendered, "func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCoreUtils.ProtobufError:")
 		assert.NotContains(t, fromBytesBody, "Dictionary")
 		assert.NotContains(t, fromBytesBody, "ProtoCoreUtils.decode_varint(")
 		assert.NotContains(t, fromBytesBody, `["value"]`)
 		assert.NotContains(t, fromBytesBody, `["size"]`)
 
 		for _, want := range []string{
-			"if not gdproto_decode_varint(data, offset):\n\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"if not gdproto_decode_varint(data, offset, end):\n\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
 			"var tag: int = gdproto_varint_value\n\t\toffset += gdproto_varint_size",
-			"if not gdproto_decode_varint(data, offset):\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND",
+			"if not gdproto_decode_varint(data, offset, end):\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND",
 			"return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
-			"if not gdproto_decode_varint(entry_data, entry_offset):",
+			"if not gdproto_decode_varint(data, entry_offset, entry_end):",
 			"var entry_tag: int = gdproto_varint_value\n\t\t\t\t\tentry_offset += gdproto_varint_size",
-			"offset += gdproto_varint_size + gdproto_varint_value",
+			"if gdproto_varint_value < 0 or gdproto_varint_value > end - offset:\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\t\toffset += gdproto_varint_value",
 			"_v_sint32 = ProtoCoreUtils.decode_zigzag32(gdproto_varint_value)",
 			"_v_sint64 = ProtoCoreUtils.decode_zigzag64(gdproto_varint_value)",
 			"_rep_sint32.append(ProtoCoreUtils.decode_zigzag32(gdproto_varint_value))",
@@ -1548,11 +1556,11 @@ message CollidingOneof {
 		assert.Contains(t, rendered, "var _gdproto_varint_value: int = 0\n")
 		assert.Contains(t, rendered, "var _gdproto_varint_size: int = 0\n")
 
-		fromBytesBody := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+		fromBytesBody := extractFunctionBody(t, rendered, "func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCoreUtils.ProtobufError:")
 		assert.NotContains(t, fromBytesBody, "Dictionary")
 		assert.NotContains(t, fromBytesBody, "ProtoCoreUtils.decode_varint(")
-		assert.Contains(t, fromBytesBody, "if not gdproto_decode_varint(data, offset):")
-		assert.Contains(t, fromBytesBody, "if not gdproto_decode_varint(entry_data, entry_offset):")
+		assert.Contains(t, fromBytesBody, "if not gdproto_decode_varint(data, offset, end):")
+		assert.Contains(t, fromBytesBody, "if not gdproto_decode_varint(data, entry_offset, entry_end):")
 		assert.Contains(t, fromBytesBody, "_decode_varint = gdproto_varint_value != 0\n\t\t\t\toffset += gdproto_varint_size")
 		assert.Contains(t, fromBytesBody, "_gdproto_decode_varint = gdproto_varint_value != 0\n\t\t\t\toffset += gdproto_varint_size")
 		assert.Contains(t, fromBytesBody, "_gdproto_varint_value = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
@@ -1564,5 +1572,252 @@ message CollidingOneof {
 	t.Run("ProtoCoreUtils.decode_varint public static remains unchanged for external callers", func(t *testing.T) {
 		coreUtils := generator.GenerateProtoCoreUtilsRaw()
 		assert.Contains(t, coreUtils, "static func decode_varint(data: PackedByteArray, offset: int) -> Dictionary[String, int]:")
+	})
+}
+
+func TestFromBytesRangeInPlaceDecodeEliminatesNestedAndMapSlices(t *testing.T) {
+	t.Run("nested messages and map entries emit zero slice allocations and zero buffer size checks in range method", func(t *testing.T) {
+		const schema = `syntax = "proto3";
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_ACTIVE = 1;
+}
+
+message Leaf {
+  int32 value = 1;
+  fixed32 checksum = 2;
+}
+
+message Envelope {
+  string label = 1;
+  fixed64 timestamp = 2;
+  Leaf single_leaf = 3;
+  repeated Leaf repeated_leaves = 4;
+  repeated int32 packed_numbers = 5;
+  repeated float packed_floats = 6;
+  repeated Mode packed_modes = 7;
+  map<string, int32> scalar_map = 8;
+  map<int32, fixed64> fixed_map = 9;
+  map<string, Mode> enum_map = 10;
+  map<string, Leaf> leaf_map = 11;
+
+  oneof payload {
+    Leaf oneof_leaf = 12;
+    string oneof_note = 13;
+  }
+}
+`
+		files := generateFromSource(t, schema, "envelope.proto")
+		envelope := findFile(files, "EnvelopeEnvelope")
+		require.NotNil(t, envelope)
+		rendered := mustSource(t, *envelope)
+
+		publicFromBytes := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+		assert.Equal(t,
+			"func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:\n"+
+				"\t\"\"\"Deserialize message from bytes.\"\"\"\n"+
+				"\treturn _from_bytes_range(data, 0, data.size())",
+			strings.TrimSpace(publicFromBytes),
+		)
+
+		rangeBody := extractFunctionBody(t, rendered, "func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCoreUtils.ProtobufError:")
+		assert.NotContains(t, rangeBody, ".slice(")
+		assert.NotContains(t, rangeBody, ".size()")
+		assert.NotContains(t, rangeBody, "msg_data")
+		assert.NotContains(t, rangeBody, "entry_data")
+		assert.NotContains(t, rangeBody, "entry_msg_data")
+		assert.NotContains(t, rangeBody, ".from_bytes(")
+
+		for _, want := range []string{
+			"var offset: int = start",
+			"while offset < end:",
+			"if offset + 8 > end:\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
+			"if length < 0 or length > end - offset:\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
+			"_single_leaf._from_bytes_range(\n\t\t\t\t\t\tdata,\n\t\t\t\t\t\toffset,\n\t\t\t\t\t\toffset + length\n\t\t\t\t)",
+			"msg_item._from_bytes_range(\n\t\t\t\t\t\tdata,\n\t\t\t\t\t\toffset,\n\t\t\t\t\t\toffset + length\n\t\t\t\t)",
+			"if not gdproto_decode_varint(data, offset, end_offset):\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"if length < 0:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\tif length > end - offset:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"if length < 0:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\tif length > end - offset:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
+			"if offset + 4 > end_offset:\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
+			"var entry_offset: int = offset\n\t\t\t\tvar entry_end: int = offset + length",
+			"while entry_offset < entry_end:",
+			"if entry_offset + 8 > entry_end:\n\t\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
+			"if str_len < 0 or str_len > entry_end - entry_offset:\n\t\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
+			"if msg_len < 0 or msg_len > entry_end - entry_offset:\n\t\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
+			"map_value._from_bytes_range(\n\t\t\t\t\t\t\t\t\tdata,\n\t\t\t\t\t\t\t\t\tentry_offset,\n\t\t\t\t\t\t\t\t\tentry_offset + msg_len\n\t\t\t\t\t\t\t)",
+		} {
+			assert.Contains(t, rangeBody, want)
+		}
+	})
+
+	t.Run("bytes fields retain owned PackedByteArray slices without intermediate map entry copy", func(t *testing.T) {
+		const schema = `syntax = "proto3";
+
+message BytesHolder {
+  bytes single_bytes = 1;
+  repeated bytes repeated_bytes = 2;
+  map<int32, bytes> mapped_bytes = 3;
+  oneof choice {
+    bytes oneof_bytes = 4;
+  }
+}
+`
+		files := generateFromSource(t, schema, "bytes_holder.proto")
+		holder := findFile(files, "BytesHolderBytesHolder")
+		require.NotNil(t, holder)
+		rendered := mustSource(t, *holder)
+
+		rangeBody := extractFunctionBody(t, rendered, "func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCoreUtils.ProtobufError:")
+		assert.NotContains(t, rangeBody, ".size()")
+		assert.NotContains(t, rangeBody, "entry_data")
+		assert.Equal(t, 4, strings.Count(rangeBody, "data.slice("))
+		assert.Contains(t, rangeBody, "_single_bytes = data.slice(offset, offset + length)")
+		assert.Contains(t, rangeBody, "_repeated_bytes.append(data.slice(offset, offset + length))")
+		assert.Contains(t, rangeBody, "map_value = data.slice(entry_offset, entry_offset + byte_len)")
+		assert.Contains(t, rangeBody, "_choice_storage = data.slice(offset, offset + length)")
+	})
+}
+
+func TestFromBytesRangeMethodNameCollisionMangling(t *testing.T) {
+	t.Run("forward-referenced child with colliding fields mangles child range entry point while parent keeps preferred name", func(t *testing.T) {
+		const schema = `syntax = "proto3";
+
+message Parent {
+  Child single_child = 1;
+  repeated Child repeated_children = 2;
+  map<string, Child> mapped_children = 3;
+  oneof choice {
+    Child oneof_child = 4;
+    string label = 5;
+  }
+}
+
+message Child {
+  int32 from_bytes_range = 1;
+  string from_bytes_range_2 = 2;
+}
+`
+		files := generateFromSource(t, schema, "range_collision.proto")
+
+		parent := findFile(files, "RangeCollisionParent")
+		require.NotNil(t, parent)
+		parentSource := mustSource(t, *parent)
+		assert.Contains(t, parentSource, "\treturn _from_bytes_range(data, 0, data.size())\n")
+		assert.Contains(t, parentSource, "func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCoreUtils.ProtobufError:\n")
+		assert.Equal(t, 4, strings.Count(parentSource, "._from_bytes_range_3("))
+		assert.NotContains(t, parentSource, "._from_bytes_range(")
+
+		child := findFile(files, "RangeCollisionChild")
+		require.NotNil(t, child)
+		childSource := mustSource(t, *child)
+		assert.Contains(t, childSource, "var _from_bytes_range: int = 0\n")
+		assert.Contains(t, childSource, "var _from_bytes_range_2: String = \"\"\n")
+		assert.Contains(t, childSource, "\treturn _from_bytes_range_3(data, 0, data.size())\n")
+		assert.Contains(t, childSource, "func _from_bytes_range_3(\n\t\tdata: PackedByteArray,\n\t\tstart: int,\n\t\tend: int\n) -> ProtoCoreUtils.ProtobufError:\n")
+	})
+
+	t.Run("colliding parent calls non-colliding imported child preferred range entry point across separate passes and options", func(t *testing.T) {
+		importedFile := mustParseProtoFile(t, `syntax = "proto3";
+package shared;
+
+message ImportedPlain {
+  int32 score = 1;
+}
+
+message ImportedColliding {
+  oneof item {
+    int32 from_bytes_range = 1;
+  }
+}
+`, "shared.proto")
+
+		mainFile := mustParseProtoFile(t, `syntax = "proto3";
+package app;
+
+import "shared.proto";
+
+message Host {
+  int32 from_bytes_range = 1;
+  shared.ImportedPlain plain_child = 2;
+  shared.ImportedColliding colliding_child = 3;
+}
+`, "app.proto")
+
+		for _, emitTextFormat := range []bool{true, false} {
+			options := generator.Options{EmitTextFormat: emitTextFormat}
+			standaloneImported, err := generator.GenerateWithOptions(importedFile, "shared.proto", nil, options)
+			require.NoError(t, err)
+			mainGenerated, err := generator.GenerateWithOptions(
+				mainFile,
+				"app.proto",
+				[]generator.FileEntry{{File: importedFile, Filename: "shared.proto"}},
+				options,
+			)
+			require.NoError(t, err)
+
+			importedPlain := findFile(standaloneImported, "SharedImportedPlain")
+			require.NotNil(t, importedPlain)
+			assert.Contains(t, mustSource(t, *importedPlain), "func _from_bytes_range(data: PackedByteArray, start: int, end: int)")
+
+			importedColliding := findFile(standaloneImported, "SharedImportedColliding")
+			require.NotNil(t, importedColliding)
+			assert.Contains(t, mustSource(t, *importedColliding), "func _from_bytes_range_2(\n\t\tdata: PackedByteArray,\n\t\tstart: int,\n\t\tend: int\n) -> ProtoCoreUtils.ProtobufError:")
+
+			host := findFile(mainGenerated, "AppHost")
+			require.NotNil(t, host)
+			hostSource := mustSource(t, *host)
+			assert.Contains(t, hostSource, "func _from_bytes_range_2(\n\t\tdata: PackedByteArray,\n\t\tstart: int,\n\t\tend: int\n) -> ProtoCoreUtils.ProtobufError:")
+			assert.Contains(t, hostSource, "_plain_child._from_bytes_range(")
+			assert.Contains(t, hostSource, "_colliding_child._from_bytes_range_2(")
+		}
+	})
+
+	t.Run("nested enums colliding with range parameters and entry_end local mangle cleanly", func(t *testing.T) {
+		const schema = `syntax = "proto3";
+
+message NonEmptyShadow {
+  enum start {
+    START_UNSPECIFIED = 0;
+  }
+  enum end {
+    END_UNSPECIFIED = 0;
+  }
+  enum entry_end {
+    ENTRY_END_UNSPECIFIED = 0;
+  }
+
+  int32 ticks = 1;
+  map<string, int32> scores = 2;
+}
+
+message EmptyShadow {
+  enum _data {
+    DATA_UNSPECIFIED = 0;
+  }
+  enum _start {
+    EMPTY_START_UNSPECIFIED = 0;
+  }
+  enum _end {
+    EMPTY_END_UNSPECIFIED = 0;
+  }
+}
+`
+		files := generateFromSource(t, schema, "shadow_enums.proto")
+
+		nonEmpty := findFile(files, "ShadowEnumsNonEmptyShadow")
+		require.NotNil(t, nonEmpty)
+		nonEmptySource := mustSource(t, *nonEmpty)
+		assert.Contains(t, nonEmptySource, "func _from_bytes_range(\n\t\tdata: PackedByteArray,\n\t\tstart_2: int,\n\t\tend_2: int\n) -> ProtoCoreUtils.ProtobufError:")
+		assert.Contains(t, nonEmptySource, "\tvar offset: int = start_2\n\n\twhile offset < end_2:")
+		assert.Contains(t, nonEmptySource, "if not gdproto_decode_varint(data, offset, end_2):")
+		assert.Contains(t, nonEmptySource, "var entry_end_2: int = offset + length")
+		assert.Contains(t, nonEmptySource, "while entry_offset < entry_end_2:")
+		assert.Contains(t, nonEmptySource, "if not gdproto_decode_varint(data, entry_offset, entry_end_2):")
+
+		empty := findFile(files, "ShadowEnumsEmptyShadow")
+		require.NotNil(t, empty)
+		emptySource := mustSource(t, *empty)
+		assert.Contains(t, emptySource, "func _from_bytes_range(\n\t\t_data_2: PackedByteArray,\n\t\t_start_2: int,\n\t\t_end_2: int\n) -> ProtoCoreUtils.ProtobufError:")
 	})
 }

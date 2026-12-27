@@ -130,11 +130,12 @@ func (g *generator) oneofLegacyClearName(oneof *ast.Oneof) string {
 
 var fromBytesOneofMessageEnclosingLocals = []string{
 	"data",
+	"end",
 	"field_number",
 	"length",
-	"msg_data",
 	"msg_result",
 	"offset",
+	"start",
 	"tag",
 	"wire_type",
 }

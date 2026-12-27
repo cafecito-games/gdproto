@@ -278,7 +278,10 @@ message AllDecode {
 	require.NotNil(t, allDecode)
 	rendered := mustSource(t, *allDecode)
 
-	fromBytesBody := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+	fromBytesDelegation := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+	assert.Contains(t, fromBytesDelegation, "\treturn _from_bytes_range(data, 0, data.size())")
+
+	fromBytesBody := extractFunctionBody(t, rendered, "func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCoreUtils.ProtobufError:")
 	assert.NotContains(t, fromBytesBody, "_oneof_choice =")
 	for _, pair := range []struct {
 		transition string
@@ -297,7 +300,7 @@ message AllDecode {
 		wantSequence := pair.transition + "\n\t\t\t\t" + pair.assignment
 		assert.Contains(t, fromBytesBody, wantSequence)
 	}
-	assert.Contains(t, fromBytesBody, "var msg_result: ProtoCoreUtils.ProtobufError = msg_item.from_bytes(msg_data)")
+	assert.Contains(t, fromBytesBody, "msg_item._from_bytes_range(\n\t\t\t\t\t\tdata,\n\t\t\t\t\t\toffset,\n\t\t\t\t\t\toffset + length\n\t\t\t\t)")
 
 	fromTextBody := extractFunctionBody(t, rendered, "func from_text(text: String) -> ProtoCoreUtils.ProtobufError:")
 	assert.NotContains(t, fromTextBody, "_oneof_choice =")

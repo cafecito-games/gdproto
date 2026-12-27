@@ -25,3 +25,56 @@ message LinkedListNode {
   int32 value = 1;
   LinkedListNode next = 2;
 }
+
+message DeepTreeDelta {
+  int32 before_value = 1;
+  string action = 2;
+  int64 after_value = 3;
+}
+
+message DeepTreeEvent {
+  int32 sequence = 1;
+  DeepTreeDelta primary_delta = 2;
+  repeated DeepTreeDelta extra_deltas = 3;
+  string tag = 4;
+}
+
+message DeepTreeGroup {
+  string group_name = 1;
+  repeated DeepTreeEvent events = 2;
+  map<string, DeepTreeEvent> keyed_events = 3;
+  int32 group_footer = 4;
+}
+
+message DeepTreeBatch {
+  int64 tick = 1;
+  DeepTreeGroup primary_group = 2;
+  repeated DeepTreeGroup groups = 3;
+  string batch_footer = 4;
+}
+
+message RangeBoundaryChild {
+  int32 code = 1;
+  fixed32 checksum = 2;
+  fixed64 stamp = 3;
+  string note = 4;
+  repeated int32 packed_values = 5;
+  repeated fixed32 packed_checksums = 6;
+}
+
+message RangeBoundaryHost {
+  int32 leading_marker = 1;
+  string leading_label = 2;
+  RangeBoundaryChild child = 3;
+  EmptyMessage empty_child = 4;
+  repeated RangeBoundaryChild repeated_children = 5;
+  repeated EmptyMessage repeated_empty = 6;
+  map<string, RangeBoundaryChild> mapped_children = 7;
+  map<string, EmptyMessage> mapped_empty = 8;
+  oneof choice {
+    RangeBoundaryChild oneof_child = 9;
+    int32 oneof_code = 10;
+  }
+  int32 trailing_marker = 11;
+  string trailing_label = 12;
+}
