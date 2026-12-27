@@ -67,8 +67,11 @@ func test_colliding_field_names_round_trip_and_persist_across_both_base_classes(
 	expect_equal(decoded_stored.from_bytes(stored.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
 	expect_equal(ResourceSaver.save(decoded_stored, SAVE_PATH), OK)
 	var saved_tres := FileAccess.get_file_as_string(SAVE_PATH)
-	expect_equal(saved_tres.contains("_gdproto_varint_value ="), false)
-	expect_equal(saved_tres.contains("_gdproto_varint_size ="), false)
+	expect_equal(saved_tres.contains("_gdproto_varint_value = 888"), true)
+	expect_equal(saved_tres.contains("_gdproto_varint_size = 5"), true)
+	expect_equal(saved_tres.contains("_gdproto_decode_varint = true"), true)
+	for line in saved_tres.split("\n"):
+		expect_equal(line.begins_with("gdproto_varint_"), false)
 	var loaded := ResourceLoader.load(
 		SAVE_PATH,
 		"",
@@ -88,6 +91,24 @@ func test_colliding_field_names_round_trip_and_persist_across_both_base_classes(
 	expect_equal(loaded.get_count(), 0)
 	expect_equal(loaded.to_bytes(), stored.to_bytes())
 	expect_equal(loaded.to_text(), stored.to_text())
+
+	# Simulate reloading an existing .tres written by a prior generator version
+	# using the original `_gdproto_varint_*` property spellings.
+	var pre_existing_tres := saved_tres.replace(
+		"_gdproto_varint_value = 888",
+		"_gdproto_varint_value = 424242",
+	)
+	var writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	expect_equal(writer == null, false)
+	writer.store_string(pre_existing_tres)
+	writer.close()
+	var reloaded_existing := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as BaseCollisionStoredColliding
+	expect_equal(reloaded_existing == null, false)
+	expect_equal(reloaded_existing.get_gdproto_varint_value(), 424242)
 	_remove_saved_resource()
 
 

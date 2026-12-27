@@ -93,7 +93,7 @@ func test_decode_into_reused_resource_omits_inactive_arm_from_tres_and_preserves
 	expect_equal(saved_tres.contains("_count"), false)
 	expect_equal(saved_tres.contains("_label"), false)
 	expect_equal(saved_tres.contains("_varint_"), false)
-	expect_equal(saved_tres.contains("_gdproto_varint"), false)
+	expect_equal(saved_tres.contains("gdproto_varint"), false)
 	expect_equal(saved_tres.contains("_choice_storage = \"hello\""), true)
 
 	var loaded := ResourceLoader.load(

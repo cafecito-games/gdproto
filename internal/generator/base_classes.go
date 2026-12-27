@@ -21,9 +21,9 @@ const (
 	ProtoResourceMessageFilename  = "proto_resource_message.gd"
 	ProtoResourceMessageClassName = "ProtoResourceMessage"
 
-	baseClassVarintValueName  = "_gdproto_varint_value"
-	baseClassVarintSizeName   = "_gdproto_varint_size"
-	baseClassDecodeVarintName = "_gdproto_decode_varint"
+	baseClassVarintValueName  = "gdproto_varint_value"
+	baseClassVarintSizeName   = "gdproto_varint_size"
+	baseClassDecodeVarintName = "gdproto_decode_varint"
 )
 
 // reservedCoreRuntimeClassNames lists global GDScript class_name identifiers
@@ -119,12 +119,13 @@ var reservedGeneratedMethodLocals = []string{
 
 // defaultBaseClassMemberSpecs holds the shared instance members and helpers
 // emitted on ProtoMessage and ProtoResourceMessage by default. Their spellings
-// are pinned (Fixed: true) so separate protoc / buf / gdproto invocations
-// targeting the same output directory always emit byte-identical runtime base
-// classes; any generated message whose own private field storage collides with
-// these identifiers relocates its subclass backing variable instead. The varint
-// scratch fields intentionally omit @export and @export_storage annotations so
-// ResourceSaver never serializes transient decode state into .tres/.res files.
+// are pinned (Fixed: true) outside the leading-underscore `_*` generated field
+// storage namespace so separate protoc / buf / gdproto invocations targeting
+// the same output directory always emit byte-identical runtime base classes
+// without relocating any generated `_<field>` Resource property or blocking
+// legacy oneof `_<arm>` restoration through `_set`. The varint scratch fields
+// intentionally omit @export and @export_storage annotations so ResourceSaver
+// never serializes transient decode state into .tres/.res files.
 var defaultBaseClassMemberSpecs = []BaseClassMemberSpec{
 	{
 		PreferredName: baseClassVarintValueName,
@@ -285,8 +286,7 @@ func (names BaseClassNames) allocatedIdentifiers() []string {
 // ProtoMessage and ProtoResourceMessage. When Fixed is true, PreferredName is
 // emitted verbatim across every generation request so multi-pass builds sharing
 // an output directory never overwrite runtime base classes with incompatible
-// identifiers; generated subclasses relocate colliding private backing
-// variables instead. When Fixed is false, Build receives the schema-resolved
+// identifiers. When Fixed is false, Build receives the schema-resolved
 // BaseClassNames table so method bodies can reference mangled sibling members.
 type BaseClassMemberSpec struct {
 	PreferredName string

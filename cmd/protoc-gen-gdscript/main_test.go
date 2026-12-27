@@ -741,11 +741,11 @@ message Event {
 	if !strings.Contains(appWrapper, "var _varint_value: int = 0") {
 		t.Fatalf("expected unmangled _varint_value field in AppEvent.pb.gd:\n%s", appWrapper)
 	}
-	if !strings.Contains(appWrapper, "var _gdproto_varint_value_2: int = 0") {
-		t.Fatalf("expected relocated _gdproto_varint_value_2 field in AppEvent.pb.gd:\n%s", appWrapper)
+	if !strings.Contains(appWrapper, "var _gdproto_varint_value: int = 0") {
+		t.Fatalf("expected original _gdproto_varint_value field in AppEvent.pb.gd:\n%s", appWrapper)
 	}
-	if !strings.Contains(appWrapper, "if not _gdproto_decode_varint(data, offset):") {
-		t.Fatalf("expected invariant _gdproto_decode_varint call in AppEvent.pb.gd:\n%s", appWrapper)
+	if !strings.Contains(appWrapper, "if not gdproto_decode_varint(data, offset):") {
+		t.Fatalf("expected invariant gdproto_decode_varint call in AppEvent.pb.gd:\n%s", appWrapper)
 	}
 }
 

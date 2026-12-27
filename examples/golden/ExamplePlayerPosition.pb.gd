@@ -66,10 +66,10 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 
 	while offset < data.size():
 		# Read field tag
-		if not _gdproto_decode_varint(data, offset):
+		if not gdproto_decode_varint(data, offset):
 			return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-		var tag: int = _gdproto_varint_value
-		offset += _gdproto_varint_size
+		var tag: int = gdproto_varint_value
+		offset += gdproto_varint_size
 
 		var field_number: int = ProtoCoreUtils.get_field_number(tag)
 		var wire_type: int = ProtoCoreUtils.get_wire_type(tag)
@@ -97,15 +97,15 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				# Skip unknown field
 				match wire_type:
 					0:  # Varint
-						if not _gdproto_decode_varint(data, offset):
+						if not gdproto_decode_varint(data, offset):
 							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-						offset += _gdproto_varint_size
+						offset += gdproto_varint_size
 					1:  # Fixed64
 						offset += 8
 					2:  # Length-delimited
-						if not _gdproto_decode_varint(data, offset):
+						if not gdproto_decode_varint(data, offset):
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-						offset += _gdproto_varint_size + _gdproto_varint_value
+						offset += gdproto_varint_size + gdproto_varint_value
 					5:  # Fixed32
 						offset += 4
 					_:

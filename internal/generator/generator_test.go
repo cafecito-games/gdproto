@@ -437,10 +437,10 @@ func TestGenerateFromBytesScalar(t *testing.T) {
 		"var offset: int = 0",
 		"while offset < data.size():",
 		"# Read field tag",
-		"if not _gdproto_decode_varint(data, offset):",
+		"if not gdproto_decode_varint(data, offset):",
 		"return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
-		"var tag: int = _gdproto_varint_value",
-		"offset += _gdproto_varint_size",
+		"var tag: int = gdproto_varint_value",
+		"offset += gdproto_varint_size",
 		"var field_number: int = ProtoCoreUtils.get_field_number(tag)",
 		"var wire_type: int = ProtoCoreUtils.get_wire_type(tag)",
 		"match field_number:",
@@ -499,9 +499,9 @@ func TestGenerateFromBytesComplex(t *testing.T) {
 		"# Field username",
 		"_username = ProtoCoreUtils.decode_string(data, offset, length)",
 		"# Field level",
-		"if not _gdproto_decode_varint(data, offset):",
-		"_level = _gdproto_varint_value",
-		"offset += _gdproto_varint_size",
+		"if not gdproto_decode_varint(data, offset):",
+		"_level = gdproto_varint_value",
+		"offset += gdproto_varint_size",
 		"# Field position",
 		"_position = ExamplePosition.new()",
 		"var msg_result: ProtoCoreUtils.ProtobufError = _position.from_bytes(msg_data)",
@@ -520,9 +520,9 @@ func TestGenerateFromBytesComplex(t *testing.T) {
 		"# Entry key",
 		"map_key = ProtoCoreUtils.decode_string(entry_data, entry_offset, str_len)",
 		"# Entry value",
-		"if not _gdproto_decode_varint(entry_data, entry_offset):",
-		"map_value = _gdproto_varint_value",
-		"entry_offset += _gdproto_varint_size",
+		"if not gdproto_decode_varint(entry_data, entry_offset):",
+		"map_value = gdproto_varint_value",
+		"entry_offset += gdproto_varint_size",
 		"_stats[map_key] = map_value",
 	} {
 		if !strings.Contains(out, want) {
@@ -883,7 +883,7 @@ func TestGenerateMapEnumUsesVarintPaths(t *testing.T) {
 	if strings.Contains(got, "var value_msg_data: PackedByteArray = value.to_bytes()") {
 		t.Fatalf("map enum value incorrectly serialized as message:\n%s", got)
 	}
-	if !strings.Contains(got, "map_value = _gdproto_varint_value as MapEnumColor.Color") {
+	if !strings.Contains(got, "map_value = gdproto_varint_value as MapEnumColor.Color") {
 		t.Fatalf("missing enum varint deserialization path:\n%s", got)
 	}
 }
@@ -1502,29 +1502,29 @@ message Everything {
 		assert.NotContains(t, fromBytesBody, `["size"]`)
 
 		for _, want := range []string{
-			"if not _gdproto_decode_varint(data, offset):\n\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
-			"var tag: int = _gdproto_varint_value\n\t\toffset += _gdproto_varint_size",
-			"if not _gdproto_decode_varint(data, offset):\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND",
+			"if not gdproto_decode_varint(data, offset):\n\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"var tag: int = gdproto_varint_value\n\t\toffset += gdproto_varint_size",
+			"if not gdproto_decode_varint(data, offset):\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND",
 			"return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
-			"if not _gdproto_decode_varint(entry_data, entry_offset):",
-			"var entry_tag: int = _gdproto_varint_value\n\t\t\t\t\tentry_offset += _gdproto_varint_size",
-			"offset += _gdproto_varint_size + _gdproto_varint_value",
-			"_v_sint32 = ProtoCoreUtils.decode_zigzag32(_gdproto_varint_value)",
-			"_v_sint64 = ProtoCoreUtils.decode_zigzag64(_gdproto_varint_value)",
-			"_rep_sint32.append(ProtoCoreUtils.decode_zigzag32(_gdproto_varint_value))",
-			"_rep_sint64.append(ProtoCoreUtils.decode_zigzag64(_gdproto_varint_value))",
-			"_rep_enum.append(_gdproto_varint_value as EverythingMode.Mode)",
-			"map_key = ProtoCoreUtils.decode_zigzag64(_gdproto_varint_value)",
-			"map_value = ProtoCoreUtils.decode_zigzag32(_gdproto_varint_value)",
-			"var str_len: int = _gdproto_varint_value",
-			"var byte_len: int = _gdproto_varint_value",
-			"var msg_len: int = _gdproto_varint_value",
+			"if not gdproto_decode_varint(entry_data, entry_offset):",
+			"var entry_tag: int = gdproto_varint_value\n\t\t\t\t\tentry_offset += gdproto_varint_size",
+			"offset += gdproto_varint_size + gdproto_varint_value",
+			"_v_sint32 = ProtoCoreUtils.decode_zigzag32(gdproto_varint_value)",
+			"_v_sint64 = ProtoCoreUtils.decode_zigzag64(gdproto_varint_value)",
+			"_rep_sint32.append(ProtoCoreUtils.decode_zigzag32(gdproto_varint_value))",
+			"_rep_sint64.append(ProtoCoreUtils.decode_zigzag64(gdproto_varint_value))",
+			"_rep_enum.append(gdproto_varint_value as EverythingMode.Mode)",
+			"map_key = ProtoCoreUtils.decode_zigzag64(gdproto_varint_value)",
+			"map_value = ProtoCoreUtils.decode_zigzag32(gdproto_varint_value)",
+			"var str_len: int = gdproto_varint_value",
+			"var byte_len: int = gdproto_varint_value",
+			"var msg_len: int = gdproto_varint_value",
 		} {
 			assert.Contains(t, fromBytesBody, want)
 		}
 	})
 
-	t.Run("colliding fields relocate subclass backing storage while keeping base varint identifiers invariant", func(t *testing.T) {
+	t.Run("colliding fields preserve original _<field> storage names while base varint identifiers stay outside _* namespace", func(t *testing.T) {
 		const collidingSchema = `syntax = "proto3";
 message CollidingOneof {
   bool decode_varint = 1;
@@ -1544,21 +1544,21 @@ message CollidingOneof {
 		rendered := mustSource(t, *colliding)
 
 		assert.Contains(t, rendered, "var _decode_varint: bool = false\n")
-		assert.Contains(t, rendered, "var _gdproto_decode_varint_2: bool = false\n")
-		assert.Contains(t, rendered, "var _gdproto_varint_value_2: int = 0\n")
-		assert.Contains(t, rendered, "var _gdproto_varint_size_2: int = 0\n")
+		assert.Contains(t, rendered, "var _gdproto_decode_varint: bool = false\n")
+		assert.Contains(t, rendered, "var _gdproto_varint_value: int = 0\n")
+		assert.Contains(t, rendered, "var _gdproto_varint_size: int = 0\n")
 
 		fromBytesBody := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
 		assert.NotContains(t, fromBytesBody, "Dictionary")
 		assert.NotContains(t, fromBytesBody, "ProtoCoreUtils.decode_varint(")
-		assert.Contains(t, fromBytesBody, "if not _gdproto_decode_varint(data, offset):")
-		assert.Contains(t, fromBytesBody, "if not _gdproto_decode_varint(entry_data, entry_offset):")
-		assert.Contains(t, fromBytesBody, "_decode_varint = _gdproto_varint_value != 0\n\t\t\t\toffset += _gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_gdproto_decode_varint_2 = _gdproto_varint_value != 0\n\t\t\t\toffset += _gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_gdproto_varint_value_2 = _gdproto_varint_value\n\t\t\t\toffset += _gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_gdproto_varint_size_2 = _gdproto_varint_value\n\t\t\t\toffset += _gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_VALUE)\n\t\t\t\t_choice_storage = _gdproto_varint_value\n\t\t\t\toffset += _gdproto_varint_size")
-		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_SIZE)\n\t\t\t\t_choice_storage = _gdproto_varint_value\n\t\t\t\toffset += _gdproto_varint_size")
+		assert.Contains(t, fromBytesBody, "if not gdproto_decode_varint(data, offset):")
+		assert.Contains(t, fromBytesBody, "if not gdproto_decode_varint(entry_data, entry_offset):")
+		assert.Contains(t, fromBytesBody, "_decode_varint = gdproto_varint_value != 0\n\t\t\t\toffset += gdproto_varint_size")
+		assert.Contains(t, fromBytesBody, "_gdproto_decode_varint = gdproto_varint_value != 0\n\t\t\t\toffset += gdproto_varint_size")
+		assert.Contains(t, fromBytesBody, "_gdproto_varint_value = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
+		assert.Contains(t, fromBytesBody, "_gdproto_varint_size = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
+		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_VALUE)\n\t\t\t\t_choice_storage = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
+		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_SIZE)\n\t\t\t\t_choice_storage = gdproto_varint_value\n\t\t\t\toffset += gdproto_varint_size")
 	})
 
 	t.Run("ProtoCoreUtils.decode_varint public static remains unchanged for external callers", func(t *testing.T) {

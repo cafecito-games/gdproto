@@ -140,13 +140,13 @@ message Sample {
 		assert.Contains(t, protoResourceSource, "extends Resource\n")
 
 		for _, source := range []string{protoMessageSource, protoResourceSource} {
-			assert.Contains(t, source, "var _gdproto_varint_value: int = 0\n")
-			assert.Contains(t, source, "var _gdproto_varint_size: int = 0\n")
-			assert.Contains(t, source, "func _gdproto_decode_varint(data: PackedByteArray, offset: int) -> bool:\n")
+			assert.Contains(t, source, "var gdproto_varint_value: int = 0\n")
+			assert.Contains(t, source, "var gdproto_varint_size: int = 0\n")
+			assert.Contains(t, source, "func gdproto_decode_varint(data: PackedByteArray, offset: int) -> bool:\n")
 			assert.Contains(t, source, "while offset + size < data.size():\n")
 			assert.Contains(t, source, "result |= (current_byte & 0x7f) << shift\n")
 			assert.Contains(t, source, "if shift > 63:\n\t\t\tbreak\n")
-			assert.Contains(t, source, "\t_gdproto_varint_value = 0\n\t_gdproto_varint_size = -1\n\treturn false\n")
+			assert.Contains(t, source, "\tgdproto_varint_value = 0\n\tgdproto_varint_size = -1\n\treturn false\n")
 			assert.NotContains(t, source, "@export")
 		}
 
@@ -159,37 +159,88 @@ message Sample {
 			"var _varint_value: int = 0\n",
 			"var _varint_size: int = 0\n",
 			"var _decode_varint: bool = false\n",
-			"var _gdproto_varint_value_3: int = 0\n",
+			"var _gdproto_varint_value: int = 0\n",
 			"var _gdproto_varint_value_2: int = 0\n",
-			"var _gdproto_varint_size_2: int = 0\n",
-			"var _gdproto_decode_varint_2: bool = false\n",
-			"func set_gdproto_varint_value(value: int) -> void:\n\t_gdproto_varint_value_3 = value",
-			"func get_gdproto_varint_value() -> int:\n\treturn _gdproto_varint_value_3",
-			"if not _gdproto_decode_varint(data, offset):",
-			"var tag: int = _gdproto_varint_value",
-			"offset += _gdproto_varint_size",
-			"_varint_value = _gdproto_varint_value",
-			"_gdproto_varint_value_3 = _gdproto_varint_value",
-			"_gdproto_varint_size_2 = _gdproto_varint_value",
-			"_gdproto_decode_varint_2 = _gdproto_varint_value != 0",
+			"var _gdproto_varint_size: int = 0\n",
+			"var _gdproto_decode_varint: bool = false\n",
+			"func set_gdproto_varint_value(value: int) -> void:\n\t_gdproto_varint_value = value",
+			"func get_gdproto_varint_value() -> int:\n\treturn _gdproto_varint_value",
+			"if not gdproto_decode_varint(data, offset):",
+			"var tag: int = gdproto_varint_value",
+			"offset += gdproto_varint_size",
+			"_varint_value = gdproto_varint_value",
+			"_gdproto_varint_value = gdproto_varint_value",
+			"_gdproto_varint_size = gdproto_varint_value",
+			"_gdproto_decode_varint = gdproto_varint_value != 0",
 		} {
 			assert.Contains(t, sampleSource, want)
 		}
-		assert.NotContains(t, sampleSource, "var _gdproto_varint_value:")
-		assert.NotContains(t, sampleSource, "var _gdproto_varint_size:")
-		assert.NotContains(t, sampleSource, "var _gdproto_decode_varint:")
+		assert.NotContains(t, sampleSource, "var gdproto_varint_value:")
+		assert.NotContains(t, sampleSource, "var gdproto_varint_size:")
+		assert.NotContains(t, sampleSource, "func gdproto_decode_varint(")
 	})
 
 	t.Run("nested enum colliding with fixed runtime base class member fails closed", func(t *testing.T) {
 		file := mustParseProtoFile(t, `syntax = "proto3";
 message Broken {
-  enum _gdproto_varint_value {
+  enum gdproto_varint_value {
     ZERO = 0;
   }
 }`, "broken.proto")
 		_, err := generator.Generate(file, "broken.proto", nil)
-		require.ErrorContains(t, err, `_gdproto_varint_value`)
+		require.ErrorContains(t, err, `gdproto_varint_value`)
 		require.ErrorContains(t, err, "reserved runtime base-class member")
+	})
+
+	t.Run("custom fixed spec colliding with field map or legacy resource oneof property fails closed", func(t *testing.T) {
+		for _, testCase := range []struct {
+			name          string
+			schema        string
+			fixedSpecName string
+		}{
+			{
+				name: "regular_field",
+				schema: `syntax = "proto3";
+message Broken { int32 token = 1; }`,
+				fixedSpecName: "_token",
+			},
+			{
+				name: "map_field",
+				schema: `syntax = "proto3";
+message Broken { map<string, int32> weights = 1; }`,
+				fixedSpecName: "_weights",
+			},
+			{
+				name: "resource_legacy_oneof_arm",
+				schema: `syntax = "proto3";
+message Broken {
+  option (gdproto.resource) = true;
+  oneof choice { string label = 1; }
+}`,
+				fixedSpecName: "_label",
+			},
+			{
+				name: "accessor_method",
+				schema: `syntax = "proto3";
+message Broken { int32 token = 1; }`,
+				fixedSpecName: "get_token",
+			},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				file := mustParseProtoFile(t, testCase.schema, "broken.proto")
+				_, _, err := generator.GenerateWithBaseClassSpecs(
+					file,
+					"broken.proto",
+					nil,
+					generator.DefaultOptions(),
+					[]generator.BaseClassMemberSpec{{
+						PreferredName: testCase.fixedSpecName,
+						Fixed:         true,
+					}},
+				)
+				require.ErrorContains(t, err, "reserved runtime base-class member")
+			})
+		}
 	})
 
 	t.Run("empty explicit specs emit empty base class shells", func(t *testing.T) {
@@ -837,7 +888,8 @@ message HostileLegacyOneofStored {
   option (gdproto.resource) = true;
   oneof choice {
     string varint_value = 1;
-    int32 count = 2;
+    string gdproto_varint_value = 2;
+    int32 count = 3;
   }
 }
 `
@@ -852,9 +904,9 @@ message HostileLegacyOneofStored {
 
 	names, err := generator.AllocateBaseClassNames(passOneEntries)
 	require.NoError(t, err)
-	require.Equal(t, "_gdproto_varint_value", names.Resolve("_gdproto_varint_value"))
-	require.Equal(t, "_gdproto_varint_size", names.Resolve("_gdproto_varint_size"))
-	require.Equal(t, "_gdproto_decode_varint", names.Resolve("_gdproto_decode_varint"))
+	require.Equal(t, "gdproto_varint_value", names.Resolve("gdproto_varint_value"))
+	require.Equal(t, "gdproto_varint_size", names.Resolve("gdproto_varint_size"))
+	require.Equal(t, "gdproto_decode_varint", names.Resolve("gdproto_decode_varint"))
 
 	customNames, err := generator.AllocateBaseClassNamesWithSpecs(
 		passOneEntries,
@@ -999,10 +1051,15 @@ func _init() -> void:
 		quit(1)
 		return
 	var saved_tres: String = FileAccess.get_file_as_string(save_path)
-	if saved_tres.contains("_gdproto_varint_value =") or saved_tres.contains("_gdproto_varint_size ="):
-		push_error("transient base scratch state leaked into .tres")
+	if not saved_tres.contains("_gdproto_varint_value = 888"):
+		push_error("persisted field _gdproto_varint_value lost original property spelling")
 		quit(1)
 		return
+	for line: String in saved_tres.split("\n"):
+		if line.begins_with("gdproto_varint_"):
+			push_error("transient base scratch state leaked into .tres")
+			quit(1)
+			return
 	var loaded: HostileHostileStored = ResourceLoader.load(
 		save_path,
 		"",
@@ -1014,15 +1071,15 @@ func _init() -> void:
 		return
 
 	var legacy_source: HostileHostileLegacyOneofStored = HostileHostileLegacyOneofStored.new()
-	legacy_source.set_varint_value("legacy-arm")
+	legacy_source.set_gdproto_varint_value("legacy-gdproto-arm")
 	var legacy_path: String = "res://saved_legacy_hostile.tres"
 	if ResourceSaver.save(legacy_source, legacy_path) != OK:
 		push_error("ResourceSaver.save legacy_source failed")
 		quit(1)
 		return
 	var legacy_tres: String = FileAccess.get_file_as_string(legacy_path).replace(
-		"_choice_storage = \"legacy-arm\"",
-		"_varint_value = \"legacy-arm\"",
+		"_choice_storage = \"legacy-gdproto-arm\"",
+		"_gdproto_varint_value = \"legacy-gdproto-arm\"",
 	)
 	var writer: FileAccess = FileAccess.open(legacy_path, FileAccess.WRITE)
 	if writer == null:
@@ -1036,8 +1093,8 @@ func _init() -> void:
 		"",
 		ResourceLoader.CACHE_MODE_IGNORE,
 	) as HostileHostileLegacyOneofStored
-	if loaded_legacy == null or loaded_legacy.get_varint_value() != "legacy-arm":
-		push_error("legacy oneof arm colliding with base state failed to restore")
+	if loaded_legacy == null or loaded_legacy.get_gdproto_varint_value() != "legacy-gdproto-arm":
+		push_error("legacy oneof arm _gdproto_varint_value failed to restore")
 		quit(1)
 		return
 
