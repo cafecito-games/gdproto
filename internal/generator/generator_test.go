@@ -1637,6 +1637,8 @@ message Envelope {
 			"_single_leaf._from_bytes_range(\n\t\t\t\t\t\tdata,\n\t\t\t\t\t\toffset,\n\t\t\t\t\t\toffset + length\n\t\t\t\t)",
 			"msg_item._from_bytes_range(\n\t\t\t\t\t\tdata,\n\t\t\t\t\t\toffset,\n\t\t\t\t\t\toffset + length\n\t\t\t\t)",
 			"if not gdproto_decode_varint(data, offset, end_offset):\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"if length < 0:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\tif length > end - offset:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"if length < 0:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH\n\t\t\t\t\tif length > end - offset:\n\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
 			"if offset + 4 > end_offset:\n\t\t\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE",
 			"var entry_offset: int = offset\n\t\t\t\tvar entry_end: int = offset + length",
 			"while entry_offset < entry_end:",
@@ -1769,5 +1771,53 @@ message Host {
 			assert.Contains(t, hostSource, "_plain_child._from_bytes_range(")
 			assert.Contains(t, hostSource, "_colliding_child._from_bytes_range_2(")
 		}
+	})
+
+	t.Run("nested enums colliding with range parameters and entry_end local mangle cleanly", func(t *testing.T) {
+		const schema = `syntax = "proto3";
+
+message NonEmptyShadow {
+  enum start {
+    START_UNSPECIFIED = 0;
+  }
+  enum end {
+    END_UNSPECIFIED = 0;
+  }
+  enum entry_end {
+    ENTRY_END_UNSPECIFIED = 0;
+  }
+
+  int32 ticks = 1;
+  map<string, int32> scores = 2;
+}
+
+message EmptyShadow {
+  enum _data {
+    DATA_UNSPECIFIED = 0;
+  }
+  enum _start {
+    EMPTY_START_UNSPECIFIED = 0;
+  }
+  enum _end {
+    EMPTY_END_UNSPECIFIED = 0;
+  }
+}
+`
+		files := generateFromSource(t, schema, "shadow_enums.proto")
+
+		nonEmpty := findFile(files, "ShadowEnumsNonEmptyShadow")
+		require.NotNil(t, nonEmpty)
+		nonEmptySource := mustSource(t, *nonEmpty)
+		assert.Contains(t, nonEmptySource, "func _from_bytes_range(\n\t\tdata: PackedByteArray,\n\t\tstart_2: int,\n\t\tend_2: int\n) -> ProtoCoreUtils.ProtobufError:")
+		assert.Contains(t, nonEmptySource, "\tvar offset: int = start_2\n\n\twhile offset < end_2:")
+		assert.Contains(t, nonEmptySource, "if not gdproto_decode_varint(data, offset, end_2):")
+		assert.Contains(t, nonEmptySource, "var entry_end_2: int = offset + length")
+		assert.Contains(t, nonEmptySource, "while entry_offset < entry_end_2:")
+		assert.Contains(t, nonEmptySource, "if not gdproto_decode_varint(data, entry_offset, entry_end_2):")
+
+		empty := findFile(files, "ShadowEnumsEmptyShadow")
+		require.NotNil(t, empty)
+		emptySource := mustSource(t, *empty)
+		assert.Contains(t, emptySource, "func _from_bytes_range(\n\t\t_data_2: PackedByteArray,\n\t\t_start_2: int,\n\t\t_end_2: int\n) -> ProtoCoreUtils.ProtobufError:")
 	})
 }

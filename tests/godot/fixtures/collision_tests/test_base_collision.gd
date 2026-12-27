@@ -149,6 +149,17 @@ func test_colliding_field_names_round_trip_and_persist_across_both_base_classes(
 	expect_equal(decoded_nested.get_choice_case(), BaseCollisionStoredColliding.ChoiceOneOf.NESTED_RANGE)
 	expect_equal(decoded_nested.get_nested_range().get_from_bytes_range(), 808)
 	expect_equal(decoded_nested.get_nested_range().get_from_bytes_range_2(), "persisted-arm")
+
+	var enum_shadow := BaseCollisionEnumShadowColliding.new()
+	enum_shadow.set_ticks(42)
+	enum_shadow.add_weights("alpha", 9)
+	var decoded_enum_shadow := BaseCollisionEnumShadowColliding.new()
+	expect_equal(decoded_enum_shadow.from_bytes(enum_shadow.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_enum_shadow.get_ticks(), 42)
+	expect_equal(decoded_enum_shadow.get_weights()["alpha"], 9)
+
+	var empty_enum_shadow := BaseCollisionEmptyEnumShadowColliding.new()
+	expect_equal(empty_enum_shadow.from_bytes(empty_enum_shadow.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
 	_remove_saved_resource()
 
 

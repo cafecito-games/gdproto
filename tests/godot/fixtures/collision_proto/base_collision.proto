@@ -44,3 +44,30 @@ message StoredColliding {
 
   int32 from_bytes_range = 10;
 }
+
+message EnumShadowColliding {
+  enum start {
+    START_UNSPECIFIED = 0;
+  }
+  enum end {
+    END_UNSPECIFIED = 0;
+  }
+  enum entry_end {
+    ENTRY_END_UNSPECIFIED = 0;
+  }
+
+  int32 ticks = 1;
+  map<string, int32> weights = 2;
+}
+
+message EmptyEnumShadowColliding {
+  enum _data {
+    DATA_UNSPECIFIED = 0;
+  }
+  enum _start {
+    EMPTY_START_UNSPECIFIED = 0;
+  }
+  enum _end {
+    EMPTY_END_UNSPECIFIED = 0;
+  }
+}

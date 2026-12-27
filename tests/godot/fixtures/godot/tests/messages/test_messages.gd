@@ -280,7 +280,36 @@ func test_child_range_bounds_enforced_against_child_end_not_parent_buffer_size()
 		ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH,
 	)
 
-	# Packed repeated varint and fixed32 truncated at end_offset before child's own trailing field.
+	# Packed repeated varint and fixed32 truncated at end_offset before child's own trailing field,
+	# and packed payloads whose declared length exceeds remaining bytes (both top-level and inside child).
+	expect_equal(
+		MessagesRangeBoundaryChild.new().from_bytes(PackedByteArray([0x32, 0x04, 0xaa, 0xbb])),
+		ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE,
+	)
+	expect_equal(
+		MessagesRangeBoundaryChild.new().from_bytes(PackedByteArray([0x2a, 0x04, 0x01])),
+		ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND,
+	)
+	expect_equal(
+		MessagesRangeBoundaryChild.new().from_bytes(PackedByteArray([
+			0x2a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
+		])),
+		ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH,
+	)
+	expect_equal(
+		MessagesRangeBoundaryHost.new().from_bytes(PackedByteArray([
+			0x1a, 0x04, 0x32, 0x04, 0xaa, 0xbb,
+			0x58, 0x2a, 0x62, 0x04, 0x74, 0x61, 0x69, 0x6c,
+		])),
+		ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE,
+	)
+	expect_equal(
+		MessagesRangeBoundaryHost.new().from_bytes(PackedByteArray([
+			0x1a, 0x03, 0x2a, 0x04, 0x01,
+			0x58, 0x2a, 0x62, 0x04, 0x74, 0x61, 0x69, 0x6c,
+		])),
+		ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND,
+	)
 	expect_equal(
 		MessagesRangeBoundaryHost.new().from_bytes(PackedByteArray([
 			0x1a, 0x05, 0x2a, 0x01, 0x80, 0x08, 0x07,
