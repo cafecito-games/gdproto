@@ -65,3 +65,23 @@ message ResourceWithSetField {
     string label = 4;
   }
 }
+
+message ResourceWithRepeatedSetField {
+  option (gdproto.resource) = true;
+
+  repeated string set = 1;
+
+  oneof choice {
+    int32 count = 2;
+  }
+}
+
+message ResourceWithMapSetField {
+  option (gdproto.resource) = true;
+
+  map<string, int32> set = 1;
+
+  oneof choice {
+    int32 count = 2;
+  }
+}

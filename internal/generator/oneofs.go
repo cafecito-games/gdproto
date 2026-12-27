@@ -296,10 +296,31 @@ func (g *generator) generateResourceLegacyOneofSetMethod(
 		var assignStatements []gdast.Statement
 		switch {
 		case field.Repeated:
+			itemLocal := allocateCollisionSafeLocal("item", declarationNamespace, []string{propertyParam, valueParam})
 			assignStatements = []gdast.Statement{
 				gdast.IfStatement{
-					Condition: gdast.RawExpression{Code: valueParam + " is Array"},
-					Body:      []gdast.Statement{gdast.Assign(storageName, gdast.V(valueParam))},
+					Condition: gdast.And(
+						gdast.RawExpression{Code: valueParam + " is Array"},
+						gdast.Not(gdast.Call("is_same", gdast.V(storageName), gdast.V(valueParam))),
+					),
+					Body: []gdast.Statement{
+						gdast.ExpressionStatement{
+							Expression: gdast.Call(gdast.Attr(gdast.V(storageName), "clear")),
+						},
+						gdast.For(
+							itemLocal,
+							gdast.V(valueParam),
+							[]gdast.Statement{
+								gdast.ExpressionStatement{
+									Expression: gdast.Call(
+										gdast.Attr(gdast.V(storageName), "append"),
+										gdast.V(itemLocal),
+									),
+								},
+							},
+							"Variant",
+						),
+					},
 				},
 			}
 		case g.isMessageLikeType(field):
@@ -326,12 +347,31 @@ func (g *generator) generateResourceLegacyOneofSetMethod(
 		if storageName == legacyProperty {
 			continue
 		}
+		entryKeyLocal := allocateCollisionSafeLocal("entry_key", declarationNamespace, []string{propertyParam, valueParam})
 		cases = append(cases, gdast.MatchCase{
 			Pattern: fmt.Sprintf("&%q", legacyProperty),
 			Body: []gdast.Statement{
 				gdast.IfStatement{
-					Condition: gdast.RawExpression{Code: valueParam + " is Dictionary"},
-					Body:      []gdast.Statement{gdast.Assign(storageName, gdast.V(valueParam))},
+					Condition: gdast.And(
+						gdast.RawExpression{Code: valueParam + " is Dictionary"},
+						gdast.Not(gdast.Call("is_same", gdast.V(storageName), gdast.V(valueParam))),
+					),
+					Body: []gdast.Statement{
+						gdast.ExpressionStatement{
+							Expression: gdast.Call(gdast.Attr(gdast.V(storageName), "clear")),
+						},
+						gdast.For(
+							entryKeyLocal,
+							gdast.V(valueParam),
+							[]gdast.Statement{
+								gdast.Assign(
+									gdast.Subscript{Object: gdast.V(storageName), Key: gdast.V(entryKeyLocal)},
+									gdast.Subscript{Object: gdast.V(valueParam), Key: gdast.V(entryKeyLocal)},
+								),
+							},
+							"Variant",
+						),
+					},
 				},
 				gdast.Ret(gdast.Lit(true)),
 			},

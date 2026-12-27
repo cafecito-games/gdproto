@@ -546,7 +546,7 @@ message RepeatedSetResource {
 		repeatedRendered := mustSource(t, *findFile(repeatedFiles, "SetRepeatedRepeatedSetResource"))
 		assert.NotContains(t, repeatedRendered, "var _set:")
 		assert.Contains(t, repeatedRendered, "@export_storage var _set_2: Array[String] = []")
-		assert.Contains(t, repeatedRendered, "&\"_set\":\n\t\t\tif value is Array:\n\t\t\t\t_set_2 = value\n\t\t\treturn true")
+		assert.Contains(t, repeatedRendered, "&\"_set\":\n\t\t\tif value is Array and not is_same(_set_2, value):\n\t\t\t\t_set_2.clear()\n\t\t\t\tfor item: Variant in value:\n\t\t\t\t\t_set_2.append(item)\n\t\t\treturn true")
 
 		const mapSetSource = `syntax = "proto3";
 message MapSetResource {
@@ -561,7 +561,7 @@ message MapSetResource {
 		mapRendered := mustSource(t, *findFile(mapFiles, "SetMapMapSetResource"))
 		assert.NotContains(t, mapRendered, "var _set:")
 		assert.Contains(t, mapRendered, "@export_storage var _set_2: Dictionary[String, int] = {}")
-		assert.Contains(t, mapRendered, "&\"_set\":\n\t\t\tif value is Dictionary:\n\t\t\t\t_set_2 = value\n\t\t\treturn true")
+		assert.Contains(t, mapRendered, "&\"_set\":\n\t\t\tif value is Dictionary and not is_same(_set_2, value):\n\t\t\t\t_set_2.clear()\n\t\t\t\tfor entry_key: Variant in value:\n\t\t\t\t\t_set_2[entry_key] = value[entry_key]\n\t\t\treturn true")
 	})
 }
 

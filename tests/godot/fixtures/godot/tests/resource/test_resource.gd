@@ -314,6 +314,31 @@ func test_legacy_tres_restores_float_and_subresource_oneof_arms():
 	expect_equal(loaded_set.get_label(), "oneof-label")
 	expect_equal(loaded_set.to_bytes(), set_msg.to_bytes())
 	expect_equal(loaded_set.to_text(), set_msg.to_text())
+
+	# Repeated and map fields named `set` restore untyped collections (as delivered
+	# by Godot's binary .res loader when `_set` resolves to the virtual hook).
+	var repeated_set_msg := ResourceResourceWithRepeatedSetField.new()
+	var untyped_array: Array = ["alpha", "beta"]
+	repeated_set_msg.set(&"_set", untyped_array)
+	repeated_set_msg.set(&"_count", 17)
+	repeated_set_msg._oneof_choice = ResourceResourceWithRepeatedSetField.ChoiceOneOf.COUNT
+	expect_equal(repeated_set_msg.get_set(), ["alpha", "beta"] as Array[String])
+	expect_equal(repeated_set_msg.get_count(), 17)
+	# Self-assignment via `&"_set"` is a safe no-op that preserves elements.
+	repeated_set_msg.set(&"_set", repeated_set_msg.get_set())
+	expect_equal(repeated_set_msg.get_set(), ["alpha", "beta"] as Array[String])
+
+	var map_set_msg := ResourceResourceWithMapSetField.new()
+	var untyped_dict: Dictionary = {"hp": 100, "mp": 45}
+	map_set_msg.set(&"_set", untyped_dict)
+	map_set_msg.set(&"_count", 23)
+	map_set_msg._oneof_choice = ResourceResourceWithMapSetField.ChoiceOneOf.COUNT
+	expect_equal(map_set_msg.get_set().size(), 2)
+	expect_equal(map_set_msg.get_set()["hp"], 100)
+	expect_equal(map_set_msg.get_set()["mp"], 45)
+	expect_equal(map_set_msg.get_count(), 23)
+	map_set_msg.set(&"_set", map_set_msg.get_set())
+	expect_equal(map_set_msg.get_set().size(), 2)
 	_remove_saved_resource()
 
 
