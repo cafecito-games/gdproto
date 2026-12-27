@@ -22,6 +22,16 @@ func countClassLevelVars(source string) int {
 	return count
 }
 
+func countExportStorageVars(source string) int {
+	count := 0
+	for _, line := range strings.Split(source, "\n") {
+		if strings.HasPrefix(line, "@export_storage var ") {
+			count++
+		}
+	}
+	return count
+}
+
 func TestOneofStorageScalesWithGroupCountNotArmCount(t *testing.T) {
 	buildSchema := func(regularFieldCount, groupCount, armsPerGroup int, resource bool) string {
 		var builder strings.Builder
@@ -104,10 +114,14 @@ func TestOneofStorageScalesWithGroupCountNotArmCount(t *testing.T) {
 				require.NotNil(t, eventFile)
 				source := mustSource(t, *eventFile)
 
-				assert.Equal(t, regularFields+2*groupCount, countClassLevelVars(source))
+				// Persisted Resource properties: regularFields + 2 per oneof group.
+				// Total class-level vars add at most 1 shared non-exported `_legacy_oneof`
+				// staging slot per Resource class (independent of both arm count and group count).
+				assert.Equal(t, regularFields+2*groupCount, countExportStorageVars(source))
+				assert.Equal(t, regularFields+2*groupCount+1, countClassLevelVars(source))
 				for groupIndex := 1; groupIndex <= groupCount; groupIndex++ {
 					assert.Contains(t, source, fmt.Sprintf("@export_storage var _group_%d_storage: Variant = null", groupIndex))
-					assert.Contains(t, source, fmt.Sprintf("@export_storage var _oneof_group_%d: Group%dOneOf = Group%dOneOf.UNSET", groupIndex, groupIndex, groupIndex))
+					assert.Contains(t, source, fmt.Sprintf("@export_storage var _oneof_group_%d: Group%dOneOf = Group%dOneOf.UNSET:\n\tset = _set_oneof_group_%d", groupIndex, groupIndex, groupIndex, groupIndex))
 				}
 			})
 		}
@@ -472,6 +486,30 @@ message StoredCollide {
 		// Serialization and _to_string must invoke mangled getter `get_name_pb()`, never `Resource.get_name()`.
 		assert.Contains(t, rendered, "var arm_value: String = get_name_pb()")
 		assert.NotContains(t, rendered, "get_name()")
+	})
+
+	t.Run("resource legacy property restore reserves legacy arm names and avoids collisions", func(t *testing.T) {
+		const source = `syntax = "proto3";
+message LegacyResourceCollide {
+  option (gdproto.resource) = true;
+  string legacy_oneof = 1;
+  optional int32 count = 2;
+  oneof choice {
+    int32 choice_storage = 3;
+    string has_count = 4;
+  }
+}
+`
+		files := generateFromSource(t, source, "legacy_collide.proto")
+		rendered := mustSource(t, *findFile(files, "LegacyCollideLegacyResourceCollide"))
+		assert.Contains(t, rendered, `@export_storage var _legacy_oneof: String = ""`)
+		// Legacy `_has_count` and `_choice_storage` remain free for `_set` restore on Resource messages.
+		assert.Contains(t, rendered, "@export_storage var _has_count_2: bool = false")
+		assert.Contains(t, rendered, "@export_storage var _choice_storage_2: Variant = null")
+		assert.Contains(t, rendered, "var _legacy_oneof_2: Variant = null")
+		assert.Contains(t, rendered, "func _set(property: StringName, value: Variant) -> bool:")
+		assert.Contains(t, rendered, `&"_choice_storage":`)
+		assert.Contains(t, rendered, `&"_has_count":`)
 	})
 }
 

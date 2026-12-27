@@ -260,14 +260,22 @@ func (g *generator) messageDeclarationNamespace(
 		used[g.oneofTrackingVar(oneof)] = true
 		used[g.oneofStorageVar(oneof)] = true
 		used[g.oneofHelperName(oneof)] = true
+		if resource {
+			used[g.oneofSetterName(oneof)] = true
+			used[g.oneofLegacyStoreName(oneof)] = true
+			used[g.oneofLegacyClearName(oneof)] = true
+		}
+	}
+	if resource && len(message.Oneofs) > 0 {
+		used[g.legacyOneofVar(message)] = true
 	}
 	return used
 }
 
 // allocateMessageNames assigns deterministic, collision-safe private names for
 // optional presence flags and for each oneof group's discriminator, Variant
-// storage slot, and transition helper against the message's complete
-// declaration namespace.
+// storage slot, transition helper, and (for Resource messages) legacy per-arm
+// property restore helpers against the message's complete declaration namespace.
 func (g *generator) allocateMessageNames(
 	message *ast.Message,
 	resource bool,
@@ -275,11 +283,25 @@ func (g *generator) allocateMessageNames(
 ) {
 	used := g.fixedMessageDeclarationNamespace(message, resource, accessors)
 
+	// On Resource messages, legacy `.tres`/`.res` files written before single-slot
+	// storage persisted per-arm properties named `_<arm>`. Keep those property
+	// names unallocated on the class so Godot routes them to `_set` during load.
+	if resource {
+		for _, oneof := range message.Oneofs {
+			for _, field := range oneof.Fields {
+				used["_"+field.Name] = true
+			}
+		}
+	}
+
 	preferredSynthesized := map[string]bool{}
 	for _, field := range message.Fields {
 		if tracksScalarPresence(field) {
 			preferredSynthesized["_has_"+field.Name] = true
 		}
+	}
+	if resource && len(message.Oneofs) > 0 {
+		preferredSynthesized[legacyOneofStoragePreferredName] = true
 	}
 	for _, oneof := range message.Oneofs {
 		if oneof.Name == "" {
@@ -292,6 +314,11 @@ func (g *generator) allocateMessageNames(
 		preferredSynthesized[oneofTrackingPreferredName(oneof.Name)] = true
 		preferredSynthesized[oneofStoragePreferredName(oneof.Name)] = true
 		preferredSynthesized[oneofTransitionHelperPreferredName(oneof.Name)] = true
+		if resource {
+			preferredSynthesized[oneofSetterPreferredName(oneof.Name)] = true
+			preferredSynthesized[oneofLegacyStorePreferredName(oneof.Name)] = true
+			preferredSynthesized[oneofLegacyClearPreferredName(oneof.Name)] = true
+		}
 	}
 
 	claimSynthesizedName := func(preferred string) string {
@@ -331,5 +358,16 @@ func (g *generator) allocateMessageNames(
 			continue
 		}
 		g.oneofHelperNames[oneof] = claimSynthesizedName(oneofTransitionHelperPreferredName(oneof.Name))
+	}
+	if resource && len(message.Oneofs) > 0 {
+		g.legacyOneofNames[message] = claimSynthesizedName(legacyOneofStoragePreferredName)
+		for _, oneof := range message.Oneofs {
+			if oneof.Name == "" {
+				continue
+			}
+			g.oneofSetterNames[oneof] = claimSynthesizedName(oneofSetterPreferredName(oneof.Name))
+			g.oneofLegacyStoreNames[oneof] = claimSynthesizedName(oneofLegacyStorePreferredName(oneof.Name))
+			g.oneofLegacyClearNames[oneof] = claimSynthesizedName(oneofLegacyClearPreferredName(oneof.Name))
+		}
 	}
 }

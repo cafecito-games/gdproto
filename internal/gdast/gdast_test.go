@@ -86,6 +86,18 @@ func TestVarDeclarationAnnotations(t *testing.T) {
 	if got, want := declaration.ToGDScript(1), "\t@export_storage var _name: String = \"\""; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
+
+	withSetter := VarDeclaration{
+		Annotations:  []string{"export_storage"},
+		Name:         "_oneof_choice",
+		TypeHint:     "ChoiceOneOf",
+		InitialValue: RawExpression{Code: "ChoiceOneOf.UNSET"},
+		Setter:       "_set_oneof_choice",
+	}
+	wantWithSetter := "\t@export_storage var _oneof_choice: ChoiceOneOf = ChoiceOneOf.UNSET:\n\t\tset = _set_oneof_choice"
+	if got := withSetter.ToGDScript(1); got != wantWithSetter {
+		t.Errorf("got %q, want %q", got, wantWithSetter)
+	}
 }
 
 // Compile-time assertions that interfaces are satisfied.

@@ -22,7 +22,7 @@ func (g *generator) generateAccessors(
 	}
 	for _, oneof := range m.Oneofs {
 		armDefaults := g.resolveOneofArmDefaults(m.Name, oneof)
-		groups = append(groups, []gdast.Node{g.generateOneofTransitionHelper(oneof)})
+		groups = append(groups, []gdast.Node{g.generateOneofTransitionHelper(oneof, resource)})
 		for _, f := range oneof.Fields {
 			groups = append(groups, g.oneofFieldAccessors(f, oneof, names, armDefaults[f]))
 		}

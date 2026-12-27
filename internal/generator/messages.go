@@ -50,6 +50,10 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 	resource := g.isResourceMessage(m)
 	accessorNames := g.allocateAccessorNames(m, resource)
 	g.allocateMessageNames(m, resource, accessorNames)
+	declarationNamespace := g.messageDeclarationNamespace(m, resource, accessorNames)
+	for _, nativeMethod := range sortedNativeMethods() {
+		declarationNamespace[nativeMethod] = true
+	}
 	var statements []gdast.Node
 
 	for _, e := range m.NestedEnums {
@@ -78,12 +82,27 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		statements = append(statements, gdast.Comment{Text: "Oneof tracking"})
 		for _, oneof := range m.Oneofs {
 			enumName := oneofEnumName(oneof.Name)
+			setter := ""
+			if resource {
+				setter = g.oneofSetterName(oneof)
+			}
 			statements = append(statements, gdast.VarDeclaration{
 				Annotations:  storageAnnotations(resource),
 				Name:         g.oneofTrackingVar(oneof),
 				TypeHint:     enumName,
 				InitialValue: gdast.RawExpression{Code: enumName + ".UNSET"},
+				Setter:       setter,
 			})
+		}
+		if resource {
+			statements = append(statements, gdast.Var(g.legacyOneofVar(m), "Variant", gdast.Lit(nil)))
+		}
+	}
+
+	if resource && len(m.Oneofs) > 0 {
+		if legacyHelpers := g.generateResourceLegacyOneofHelpers(m, declarationNamespace); len(legacyHelpers) > 0 {
+			statements = append(statements, gdast.Comment{Text: "Legacy Resource oneof restore"})
+			statements = append(statements, legacyHelpers...)
 		}
 	}
 
@@ -107,10 +126,6 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		}
 	}
 
-	declarationNamespace := g.messageDeclarationNamespace(m, resource, accessorNames)
-	for _, nativeMethod := range sortedNativeMethods() {
-		declarationNamespace[nativeMethod] = true
-	}
 	serialization := []gdast.Node{
 		gdast.Comment{Text: "Serialization"},
 		g.generateToBytes(m, accessorNames, declarationNamespace),

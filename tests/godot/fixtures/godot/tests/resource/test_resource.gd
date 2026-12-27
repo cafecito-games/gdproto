@@ -123,14 +123,17 @@ func test_tres_carrying_legacy_stale_oneof_arm_exposes_only_active_arm():
 	original.set_label("stale-label")
 	expect_equal(ResourceSaver.save(original, SAVE_PATH), OK)
 
-	# Simulate a .tres carrying an obsolete per-arm `_count = 42` property
-	# alongside `_choice_storage = "stale-label"` and `_oneof_choice = 2`.
+	# Simulate a legacy .tres written before single-slot storage (no `_choice_storage`
+	# property at all), persisting both an inactive `_count = 42` and the active
+	# `_label = "stale-label"` alongside `_oneof_choice = 2`.
 	var clean_tres := FileAccess.get_file_as_string(SAVE_PATH)
 	var legacy_tres := clean_tres.replace(
 		"_choice_storage = \"stale-label\"",
-		"_count = 42\n_choice_storage = \"stale-label\"",
+		"_count = 42\n_label = \"stale-label\"",
 	)
+	expect_equal(legacy_tres.contains("_choice_storage"), false)
 	expect_equal(legacy_tres.contains("_count = 42"), true)
+	expect_equal(legacy_tres.contains("_label = \"stale-label\""), true)
 	var writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	expect_equal(writer == null, false)
 	writer.store_string(legacy_tres)
@@ -152,6 +155,15 @@ func test_tres_carrying_legacy_stale_oneof_arm_exposes_only_active_arm():
 	expect_equal(str(loaded).contains("42"), false)
 	expect_equal(str(loaded).contains("label: stale-label"), true)
 
+	# Re-saving migrates the Resource cleanly to single-slot `_choice_storage`
+	# without leaking legacy per-arm properties or internal staging state.
+	expect_equal(ResourceSaver.save(loaded, SAVE_PATH), OK)
+	var migrated_tres := FileAccess.get_file_as_string(SAVE_PATH)
+	expect_equal(migrated_tres.contains("_choice_storage = \"stale-label\""), true)
+	expect_equal(migrated_tres.contains("_label"), false)
+	expect_equal(migrated_tres.contains("_count"), false)
+	expect_equal(migrated_tres.contains("_legacy_oneof"), false)
+
 	loaded.set_count(7)
 	expect_equal(loaded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.COUNT)
 	expect_equal(loaded.has_count(), true)
@@ -159,30 +171,118 @@ func test_tres_carrying_legacy_stale_oneof_arm_exposes_only_active_arm():
 	expect_equal(loaded.has_label(), false)
 	expect_equal(loaded.get_label(), "")
 
-	# Also simulate a pre-single-slot .tres that wrote `_oneof_choice = 2` and
-	# `_label = "missing-slot"` without `_choice_storage`, ensuring null storage
-	# degrades safely to the arm's concrete default rather than failing type check.
-	var missing_slot_tres := clean_tres.replace(
-		"_choice_storage = \"stale-label\"",
-		"_label = \"missing-slot\"",
-	)
-	var missing_writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
-	expect_equal(missing_writer == null, false)
-	missing_writer.store_string(missing_slot_tres)
-	missing_writer.close()
+	# Verify legacy .tres files written by v0.8.2 (only `_label` + `_oneof_choice`,
+	# no `_choice_storage`) AND alternate property orders (stale `_count` after
+	# `_label`, and `_oneof_choice` before per-arm properties) all restore the
+	# active arm value intact.
+	var legacy_variants := [
+		clean_tres.replace(
+			"_choice_storage = \"stale-label\"",
+			"_label = \"stale-label\"",
+		),
+		clean_tres.replace(
+			"_choice_storage = \"stale-label\"",
+			"_label = \"stale-label\"\n_count = 42",
+		),
+		clean_tres.replace(
+			"_choice_storage = \"stale-label\"\n_oneof_choice = 2",
+			"_oneof_choice = 2\n_label = \"stale-label\"\n_count = 42",
+		),
+	]
+	for variant_tres in legacy_variants:
+		var variant_writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+		expect_equal(variant_writer == null, false)
+		variant_writer.store_string(variant_tres)
+		variant_writer.close()
 
-	var loaded_missing := ResourceLoader.load(
+		var variant_loaded := ResourceLoader.load(
+			SAVE_PATH,
+			"",
+			ResourceLoader.CACHE_MODE_IGNORE,
+		) as ResourceStoredMessage
+		expect_equal(variant_loaded == null, false)
+		expect_equal(variant_loaded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.LABEL)
+		expect_equal(variant_loaded.has_label(), true)
+		expect_equal(variant_loaded.get_label(), "stale-label")
+		expect_equal(variant_loaded.has_count(), false)
+		expect_equal(variant_loaded.get_count(), 0)
+		expect_equal(variant_loaded.to_bytes(), original.to_bytes())
+		expect_equal(variant_loaded.to_text(), original.to_text())
+
+	# Verify a corrupted .tres carrying `_oneof_choice = 2` with neither
+	# `_choice_storage` nor `_label` degrades safely to the arm's concrete default.
+	var corrupted_tres := clean_tres.replace("_choice_storage = \"stale-label\"\n", "")
+	var corrupted_writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	expect_equal(corrupted_writer == null, false)
+	corrupted_writer.store_string(corrupted_tres)
+	corrupted_writer.close()
+
+	var loaded_corrupted := ResourceLoader.load(
 		SAVE_PATH,
 		"",
 		ResourceLoader.CACHE_MODE_IGNORE,
 	) as ResourceStoredMessage
-	expect_equal(loaded_missing == null, false)
-	expect_equal(loaded_missing.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.LABEL)
-	expect_equal(loaded_missing.get_label(), "")
-	expect_equal(loaded_missing.get_count(), 0)
-	expect_equal(loaded_missing.to_bytes().size() > 0, true)
-	expect_equal(loaded_missing.to_text(), "label: \"\"\n")
-	expect_equal(str(loaded_missing), "StoredMessage {  }")
+	expect_equal(loaded_corrupted == null, false)
+	expect_equal(loaded_corrupted.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.LABEL)
+	expect_equal(loaded_corrupted.get_label(), "")
+	expect_equal(loaded_corrupted.get_count(), 0)
+	_remove_saved_resource()
+
+
+func test_legacy_tres_restores_float_and_subresource_oneof_arms():
+	_remove_saved_resource()
+
+	# Legacy float arm (`_weight = 3.0`, no `_choice_storage_2`) preserves value and TYPE_FLOAT.
+	var float_source := ResourceResourceOneofCategories.new()
+	float_source.set_choice_storage("regular-kept")
+	float_source.set_weight(3.0)
+	expect_equal(ResourceSaver.save(float_source, SAVE_PATH), OK)
+	var float_tres := FileAccess.get_file_as_string(SAVE_PATH).replace(
+		"_choice_storage_2 = 3.0",
+		"_weight = 3.0",
+	)
+	expect_equal(float_tres.contains("_choice_storage_2"), false)
+	var float_writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	expect_equal(float_writer == null, false)
+	float_writer.store_string(float_tres)
+	float_writer.close()
+	var loaded_float := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourceResourceOneofCategories
+	expect_equal(loaded_float == null, false)
+	expect_equal(loaded_float.get_choice_storage(), "regular-kept")
+	expect_equal(loaded_float.get_choice_case(), ResourceResourceOneofCategories.ChoiceOneOf.WEIGHT)
+	expect_equal(typeof(loaded_float._choice_storage_2), TYPE_FLOAT)
+	expect_equal(is_equal_approx(loaded_float.get_weight(), 3.0), true)
+	expect_equal(loaded_float.to_bytes(), float_source.to_bytes())
+
+	# Legacy sub-Resource arm (`_child = SubResource(...)`, no `_choice_storage_2`) preserves sub-resource.
+	var child_source := ResourceResourceOneofCategories.new()
+	var child := ResourceResourceChild.new()
+	child.set_value(91)
+	child_source.set_child(child)
+	expect_equal(ResourceSaver.save(child_source, SAVE_PATH), OK)
+	var child_tres := FileAccess.get_file_as_string(SAVE_PATH).replace(
+		"_choice_storage_2 = SubResource(",
+		"_child = SubResource(",
+	)
+	expect_equal(child_tres.contains("_choice_storage_2"), false)
+	var child_writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	expect_equal(child_writer == null, false)
+	child_writer.store_string(child_tres)
+	child_writer.close()
+	var loaded_child := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourceResourceOneofCategories
+	expect_equal(loaded_child == null, false)
+	expect_equal(loaded_child.get_choice_case(), ResourceResourceOneofCategories.ChoiceOneOf.CHILD)
+	expect_equal(loaded_child.get_child() is ResourceResourceChild, true)
+	expect_equal(loaded_child.get_child().get_value(), 91)
+	expect_equal(loaded_child.to_bytes(), child_source.to_bytes())
 	_remove_saved_resource()
 
 

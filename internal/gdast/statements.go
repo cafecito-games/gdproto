@@ -140,6 +140,7 @@ type VarDeclaration struct {
 	Name         string
 	TypeHint     string
 	InitialValue Expression
+	Setter       string
 	IsConst      bool
 }
 
@@ -163,6 +164,9 @@ func (v VarDeclaration) ToGDScript(level int) string {
 		} else {
 			result += " := " + v.InitialValue.ToGDScript(0)
 		}
+	}
+	if v.Setter != "" {
+		result += ":\n" + indent(level+1) + "set = " + v.Setter
 	}
 	return result
 }

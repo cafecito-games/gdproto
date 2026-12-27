@@ -68,18 +68,22 @@ func GenerateWithOptions(
 		return nil, err
 	}
 	g := &generator{
-		file:                file,
-		sourceName:          sourceName,
-		prefix:              prefix,
-		options:             options,
-		resolver:            resolver,
-		declarations:        newDeclarationIndex(entries),
-		fieldResolutions:    map[*ast.Field]typeResolution{},
-		mapValueResolutions: map[*ast.MapField]typeResolution{},
-		presenceNames:       map[*ast.Field]string{},
-		oneofTrackingNames:  map[*ast.Oneof]string{},
-		oneofStorageNames:   map[*ast.Oneof]string{},
-		oneofHelperNames:    map[*ast.Oneof]string{},
+		file:                  file,
+		sourceName:            sourceName,
+		prefix:                prefix,
+		options:               options,
+		resolver:              resolver,
+		declarations:          newDeclarationIndex(entries),
+		fieldResolutions:      map[*ast.Field]typeResolution{},
+		mapValueResolutions:   map[*ast.MapField]typeResolution{},
+		presenceNames:         map[*ast.Field]string{},
+		oneofTrackingNames:    map[*ast.Oneof]string{},
+		oneofStorageNames:     map[*ast.Oneof]string{},
+		oneofHelperNames:      map[*ast.Oneof]string{},
+		legacyOneofNames:      map[*ast.Message]string{},
+		oneofSetterNames:      map[*ast.Oneof]string{},
+		oneofLegacyStoreNames: map[*ast.Oneof]string{},
+		oneofLegacyClearNames: map[*ast.Oneof]string{},
 	}
 	g.resolveFieldTypes()
 	if g.firstErr != nil {
@@ -89,15 +93,19 @@ func GenerateWithOptions(
 }
 
 type generator struct {
-	presenceNames      map[*ast.Field]string
-	oneofTrackingNames map[*ast.Oneof]string
-	oneofStorageNames  map[*ast.Oneof]string
-	oneofHelperNames   map[*ast.Oneof]string
-	file               *ast.ProtoFile
-	sourceName         string
-	prefix             string
-	options            Options
-	resolver           *NameResolver
+	presenceNames         map[*ast.Field]string
+	oneofTrackingNames    map[*ast.Oneof]string
+	oneofStorageNames     map[*ast.Oneof]string
+	oneofHelperNames      map[*ast.Oneof]string
+	legacyOneofNames      map[*ast.Message]string
+	oneofSetterNames      map[*ast.Oneof]string
+	oneofLegacyStoreNames map[*ast.Oneof]string
+	oneofLegacyClearNames map[*ast.Oneof]string
+	file                  *ast.ProtoFile
+	sourceName            string
+	prefix                string
+	options               Options
+	resolver              *NameResolver
 	// declarations indexes every message and enum declared by the file being
 	// generated and by its imports, which is what resolveTypeReference walks.
 	declarations *declarationIndex
