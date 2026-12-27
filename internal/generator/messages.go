@@ -2,7 +2,6 @@ package generator
 
 import (
 	"path/filepath"
-	"strconv"
 
 	"github.com/cafecito-games/gdproto/internal/ast"
 	"github.com/cafecito-games/gdproto/internal/gdast"
@@ -48,10 +47,13 @@ func (g *generator) generateMessageFiles(m *ast.Message, classChain, protoChain 
 // messages are emitted as sibling files by generateMessageFiles and are
 // intentionally NOT included here.
 func (g *generator) generateMessageClass(m *ast.Message, className string) *gdast.ClassDefinition {
-	g.allocatePresenceNames(m)
 	resource := g.isResourceMessage(m)
 	accessorNames := g.allocateAccessorNames(m, resource)
-	oneofHelpers := g.allocateOneofHelperNames(m, resource, accessorNames)
+	g.allocateMessageNames(m, resource, accessorNames)
+	declarationNamespace := g.messageDeclarationNamespace(m, resource, accessorNames)
+	for _, nativeMethod := range sortedNativeMethods() {
+		declarationNamespace[nativeMethod] = true
+	}
 	var statements []gdast.Node
 
 	for _, e := range m.NestedEnums {
@@ -80,16 +82,31 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		statements = append(statements, gdast.Comment{Text: "Oneof tracking"})
 		for _, oneof := range m.Oneofs {
 			enumName := oneofEnumName(oneof.Name)
+			setter := ""
+			if resource {
+				setter = g.oneofSetterName(oneof)
+			}
 			statements = append(statements, gdast.VarDeclaration{
 				Annotations:  storageAnnotations(resource),
-				Name:         oneofTrackingVar(oneof.Name),
+				Name:         g.oneofTrackingVar(oneof),
 				TypeHint:     enumName,
 				InitialValue: gdast.RawExpression{Code: enumName + ".UNSET"},
+				Setter:       setter,
 			})
+		}
+		if resource {
+			statements = append(statements, gdast.Var(g.legacyOneofVar(m), "Variant", gdast.Lit(nil)))
 		}
 	}
 
-	if accessors := g.generateAccessors(m, resource, accessorNames, oneofHelpers); len(accessors) > 0 {
+	if resource && len(m.Oneofs) > 0 {
+		if legacyHelpers := g.generateResourceLegacyOneofHelpers(m, declarationNamespace); len(legacyHelpers) > 0 {
+			statements = append(statements, gdast.Comment{Text: "Legacy Resource oneof restore"})
+			statements = append(statements, legacyHelpers...)
+		}
+	}
+
+	if accessors := g.generateAccessors(m, resource, accessorNames); len(accessors) > 0 {
 		statements = append(statements, gdast.Comment{Text: "Accessors"})
 		statements = append(statements, accessors...)
 	}
@@ -98,7 +115,7 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		statements = append(statements, gdast.Comment{Text: "Oneof case getters"})
 		for _, oneof := range m.Oneofs {
 			preferred := "get_" + oneof.Name + "_case"
-			statements = append(statements, generateOneofCaseGetter(oneof, accessorNames.get(preferred)))
+			statements = append(statements, g.generateOneofCaseGetter(oneof, accessorNames.get(preferred)))
 		}
 	}
 
@@ -109,23 +126,19 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 		}
 	}
 
-	declarationNamespace := g.messageDeclarationNamespace(m, resource, accessorNames, oneofHelpers)
-	for _, nativeMethod := range sortedNativeMethods() {
-		declarationNamespace[nativeMethod] = true
-	}
 	serialization := []gdast.Node{
 		gdast.Comment{Text: "Serialization"},
-		g.generateToBytes(m),
-		g.generateFromBytes(m, oneofHelpers, declarationNamespace),
+		g.generateToBytes(m, accessorNames, declarationNamespace),
+		g.generateFromBytes(m, declarationNamespace),
 	}
 	if g.options.EmitTextFormat {
-		bytesLocals := g.allocateFromTextBytesLocals(m, resource, accessorNames, oneofHelpers)
+		bytesLocals := g.allocateFromTextBytesLocals(m, resource, accessorNames)
 		serialization = append(serialization,
-			g.generateToText(m),
-			g.generateFromText(m, oneofHelpers, declarationNamespace, bytesLocals),
+			g.generateToText(m, accessorNames, declarationNamespace),
+			g.generateFromText(m, declarationNamespace, bytesLocals),
 		)
 	}
-	serialization = append(serialization, g.generateToString(m))
+	serialization = append(serialization, g.generateToString(m, accessorNames, declarationNamespace))
 	statements = append(statements, serialization...)
 
 	baseClass := "RefCounted"
@@ -149,7 +162,7 @@ func isEmptyMessage(m *ast.Message) bool {
 }
 
 // generateFieldDeclarations emits the `var _name: Type = default` declarations
-// for every regular, oneof, and map field of the message.
+// for every regular field, oneof storage slot, and map field of the message.
 func (g *generator) generateFieldDeclarations(m *ast.Message, resource bool) []gdast.Node {
 	var out []gdast.Node
 
@@ -166,9 +179,12 @@ func (g *generator) generateFieldDeclarations(m *ast.Message, resource bool) []g
 	}
 
 	for _, oneof := range m.Oneofs {
-		for _, f := range oneof.Fields {
-			out = append(out, g.fieldDeclaration(f, resource))
-		}
+		out = append(out, gdast.VarDeclaration{
+			Annotations:  storageAnnotations(resource),
+			Name:         g.oneofStorageVar(oneof),
+			TypeHint:     "Variant",
+			InitialValue: gdast.Lit(nil),
+		})
 	}
 
 	for _, mf := range m.Maps {
@@ -176,7 +192,7 @@ func (g *generator) generateFieldDeclarations(m *ast.Message, resource bool) []g
 		valueType := g.renderedMapValueType(mf)
 		out = append(out, gdast.VarDeclaration{
 			Annotations:  storageAnnotations(resource),
-			Name:         "_" + mf.Name,
+			Name:         g.mapStorageVar(mf),
 			TypeHint:     "Dictionary[" + keyType + ", " + valueType + "]",
 			InitialValue: gdast.Dictionary{},
 		})
@@ -186,13 +202,14 @@ func (g *generator) generateFieldDeclarations(m *ast.Message, resource bool) []g
 }
 
 // fieldDeclaration produces a single `var _name: Type = default` declaration
-// for a regular or oneof field. Repeated fields use Array[Type] = [].
+// for a regular field. Repeated fields use Array[Type] = [].
 func (g *generator) fieldDeclaration(f *ast.Field, resource bool) gdast.VarDeclaration {
+	storageName := g.fieldStorageVar(f)
 	if f.Repeated {
 		gdType := g.renderedFieldType(f)
 		return gdast.VarDeclaration{
 			Annotations:  storageAnnotations(resource),
-			Name:         "_" + f.Name,
+			Name:         storageName,
 			TypeHint:     "Array[" + gdType + "]",
 			InitialValue: gdast.Array{},
 		}
@@ -201,7 +218,7 @@ func (g *generator) fieldDeclaration(f *ast.Field, resource bool) gdast.VarDecla
 	def := g.fieldDefault(f)
 	return gdast.VarDeclaration{
 		Annotations:  storageAnnotations(resource),
-		Name:         "_" + f.Name,
+		Name:         storageName,
 		TypeHint:     gdType,
 		InitialValue: gdast.RawExpression{Code: def},
 	}
@@ -266,37 +283,4 @@ var scalarDefaultMap = map[string]string{
 	"bool":     "false",
 	"string":   `""`,
 	"bytes":    "PackedByteArray()",
-}
-
-// allocatePresenceNames keeps optional tracking separate from user fields such
-// as has_count, which already own the private variable _has_count.
-func (g *generator) allocatePresenceNames(m *ast.Message) {
-	used := map[string]bool{}
-	for _, f := range m.Fields {
-		used["_"+f.Name] = true
-	}
-	for _, f := range m.Maps {
-		used["_"+f.Name] = true
-	}
-	for _, e := range m.NestedEnums {
-		used[e.Name] = true
-	}
-	for _, o := range m.Oneofs {
-		used[oneofTrackingVar(o.Name)] = true
-		used[oneofEnumName(o.Name)] = true
-		for _, f := range o.Fields {
-			used["_"+f.Name] = true
-		}
-	}
-	for _, f := range m.Fields {
-		if !tracksScalarPresence(f) {
-			continue
-		}
-		name := "_has_" + f.Name
-		for suffix := 2; used[name]; suffix++ {
-			name = "_has_" + f.Name + "_" + strconv.Itoa(suffix)
-		}
-		used[name] = true
-		g.presenceNames[f] = name
-	}
 }

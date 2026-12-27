@@ -8,12 +8,26 @@ import (
 	"github.com/cafecito-games/gdproto/internal/gdast"
 )
 
+var toTextOneofEnclosingLocals = []string{
+	"indent",
+	"indent_level",
+	"inner_indent",
+	"item",
+	"key",
+	"result",
+	"value",
+}
+
 // generateToText emits the `to_text` method that serializes a message instance
 // into the protobuf text format produced by Python's reference generator. The
 // body is built as a single RawStatement because the per-field templates are
 // highly text-driven and byte-identity to the reference output is the primary
 // correctness criterion.
-func (g *generator) generateToText(m *ast.Message) gdast.Function {
+func (g *generator) generateToText(
+	m *ast.Message,
+	names accessorNames,
+	declarationNamespace map[string]bool,
+) gdast.Function {
 	if isEmptyMessage(m) {
 		return gdast.Function{
 			Name:       "to_text",
@@ -35,9 +49,10 @@ func (g *generator) generateToText(m *ast.Message) gdast.Function {
 		b.WriteString("\n")
 		b.WriteString(g.toTextFieldBlock(f))
 	}
+	armLocal := allocateCollisionSafeLocal("arm_value", declarationNamespace, toTextOneofEnclosingLocals)
 	for _, oneof := range m.Oneofs {
 		b.WriteString("\n")
-		b.WriteString(g.toTextOneofBlock(oneof))
+		b.WriteString(g.toTextOneofBlock(oneof, names, armLocal))
 	}
 	for _, mf := range m.Maps {
 		b.WriteString("\n")
@@ -58,7 +73,7 @@ func (g *generator) generateToText(m *ast.Message) gdast.Function {
 // toTextFieldBlock renders the section that emits a single regular field. The
 // guard, formatting expression, and value rendering vary by field type.
 func (g *generator) toTextFieldBlock(f *ast.Field) string {
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
 
 	if f.Repeated {
 		return g.toTextRepeatedField(f, fieldVar)
@@ -123,39 +138,72 @@ func (g *generator) toTextRepeatedField(f *ast.Field, fieldVar string) string {
 
 // toTextOneofBlock renders the `match _oneof_<group>:` block that serializes
 // whichever member of the oneof is currently set.
-func (g *generator) toTextOneofBlock(oneof *ast.Oneof) string {
-	var b strings.Builder
-	b.WriteString("# Oneof group: " + oneof.Name + "\n")
-	b.WriteString("match " + oneofTrackingVar(oneof.Name) + ":\n")
+func (g *generator) toTextOneofBlock(
+	oneof *ast.Oneof,
+	names accessorNames,
+	armLocal string,
+) string {
+	cases := make([]gdast.MatchCase, 0, len(oneof.Fields))
 	for _, f := range oneof.Fields {
-		b.WriteString("\t" + oneofEnumQualified(oneof.Name, f.Name) + ":\n")
-		fieldVar := "_" + f.Name
+		caseBody := []gdast.Statement{
+			gdast.Var(
+				armLocal,
+				g.renderedFieldType(f),
+				gdast.Call(names.get("get_"+f.Name)),
+			),
+		}
 		switch {
 		case f.FieldType == "string":
-			b.WriteString("\t\tresult += indent + \"" + f.Name + ": \\\"\" + ProtoCoreUtils.escape_string_text_format(" + fieldVar + ") + \"\\\"\\n\"\n")
+			caseBody = append(caseBody, gdast.RawStatement{
+				Code: "result += indent + \"" + f.Name + ": \\\"\" + ProtoCoreUtils.escape_string_text_format(" + armLocal + ") + \"\\\"\\n\"",
+			})
 		case f.FieldType == "bytes":
-			b.WriteString("\t\tresult += indent + \"" + f.Name + ": \\\"\" + ProtoCoreUtils.escape_bytes_text_format(" + fieldVar + ") + \"\\\"\\n\"\n")
+			caseBody = append(caseBody, gdast.RawStatement{
+				Code: "result += indent + \"" + f.Name + ": \\\"\" + ProtoCoreUtils.escape_bytes_text_format(" + armLocal + ") + \"\\\"\\n\"",
+			})
 		case f.FieldType == "bool":
-			b.WriteString("\t\tresult += indent + \"" + f.Name + ": \" + str(" + fieldVar + ").to_lower() + \"\\n\"\n")
+			caseBody = append(caseBody, gdast.RawStatement{
+				Code: "result += indent + \"" + f.Name + ": \" + str(" + armLocal + ").to_lower() + \"\\n\"",
+			})
 		case f.FieldType == "float" || f.FieldType == "double":
-			b.WriteString(indentLines(toTextFloatField(f.Name, fieldVar), "\t\t"))
+			caseBody = append(caseBody, gdast.RawStatement{
+				Code: strings.TrimSuffix(toTextFloatField(f.Name, armLocal), "\n"),
+			})
 		case g.isEnumField(f):
-			b.WriteString("\t\tresult += indent + \"" + f.Name + ": \" + _get_enum_name_" + f.Name + "(" + fieldVar + ") + \"\\n\"\n")
+			caseBody = append(caseBody, gdast.RawStatement{
+				Code: "result += indent + \"" + f.Name + ": \" + _get_enum_name_" + f.Name + "(" + armLocal + ") + \"\\n\"",
+			})
 		case isMessageType(f):
-			b.WriteString("\t\tresult += indent + \"" + f.Name + " {\\n\"\n")
-			b.WriteString("\t\tresult += " + fieldVar + ".to_text(indent_level + 1)\n")
-			b.WriteString("\t\tresult += indent + \"}\\n\"\n")
+			caseBody = append(caseBody, gdast.IfStatement{
+				Condition: gdast.Ne(gdast.V(armLocal), gdast.Lit(nil)),
+				Body: []gdast.Statement{
+					gdast.RawStatement{Code: "result += indent + \"" + f.Name + " {\\n\""},
+					gdast.RawStatement{Code: "result += " + armLocal + ".to_text(indent_level + 1)"},
+					gdast.RawStatement{Code: "result += indent + \"}\\n\""},
+				},
+			})
 		default:
-			b.WriteString("\t\tresult += indent + \"" + f.Name + ": \" + str(" + fieldVar + ") + \"\\n\"\n")
+			caseBody = append(caseBody, gdast.RawStatement{
+				Code: "result += indent + \"" + f.Name + ": \" + str(" + armLocal + ") + \"\\n\"",
+			})
 		}
+		cases = append(cases, gdast.MatchCase{
+			Pattern: oneofEnumQualified(oneof.Name, f.Name),
+			Body:    caseBody,
+		})
 	}
-	return b.String()
+	comment := gdast.Comment{Text: "Oneof group: " + oneof.Name}
+	matchStatement := gdast.MatchStatement{
+		Expression: gdast.V(g.oneofTrackingVar(oneof)),
+		Cases:      cases,
+	}
+	return comment.ToGDScript(0) + "\n" + matchStatement.ToGDScript(0) + "\n"
 }
 
 // toTextMapBlock renders the for-loop that serializes a map field as a series
 // of `name { key: ..., value: ... }` entries.
 func (g *generator) toTextMapBlock(mf *ast.MapField) string {
-	fieldVar := "_" + mf.Name
+	fieldVar := g.mapStorageVar(mf)
 	var b strings.Builder
 	b.WriteString("# Map field " + mf.Name + "\n")
 	b.WriteString("for key: " + gdscriptScalarType(mf.KeyType) + " in " + fieldVar + ":\n")
@@ -214,16 +262,4 @@ func toTextFloatRepeatedItem(name string) string {
 	else:
 		result += indent + "%s: " + str(item) + "\n"
 `, name, name, name)
-}
-
-// indentLines prepends prefix to every non-empty line of s.
-func indentLines(s, prefix string) string {
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if line == "" {
-			continue
-		}
-		lines[i] = prefix + line
-	}
-	return strings.Join(lines, "\n")
 }

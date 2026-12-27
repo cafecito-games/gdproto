@@ -5,12 +5,20 @@ import (
 	"github.com/cafecito-games/gdproto/internal/gdast"
 )
 
+var toStringOneofEnclosingLocals = []string{
+	"parts",
+}
+
 // generateToString builds the `_to_string` debug method that returns a
 // human-readable representation of the message in the form
 // `MessageName { field: value, ... }`. Fields equal to their proto3 default
 // are skipped. Regular fields are emitted in source order, followed by map
 // fields, followed by oneof fields.
-func (g *generator) generateToString(m *ast.Message) gdast.Function {
+func (g *generator) generateToString(
+	m *ast.Message,
+	names accessorNames,
+	declarationNamespace map[string]bool,
+) gdast.Function {
 	if isEmptyMessage(m) {
 		return gdast.Function{
 			Name:       "_to_string",
@@ -36,18 +44,22 @@ func (g *generator) generateToString(m *ast.Message) gdast.Function {
 		body = append(body, g.toStringFieldStatement(f))
 	}
 	for _, mf := range m.Maps {
-		body = append(body, toStringMapStatement(mf))
+		body = append(body, g.toStringMapStatement(mf))
 	}
+	armLocal := allocateCollisionSafeLocal("arm_value", declarationNamespace, toStringOneofEnclosingLocals)
 	for _, oneof := range m.Oneofs {
 		cases := make([]gdast.MatchCase, 0, len(oneof.Fields))
 		for _, f := range oneof.Fields {
 			cases = append(cases, gdast.MatchCase{
 				Pattern: oneofEnumQualified(oneof.Name, f.Name),
-				Body:    []gdast.Statement{g.toStringFieldStatement(f)},
+				Body: []gdast.Statement{
+					gdast.Var(armLocal, g.renderedFieldType(f), gdast.Call(names.get("get_"+f.Name))),
+					g.toStringFieldStatementForVar(f, armLocal),
+				},
 			})
 		}
 		body = append(body, gdast.MatchStatement{
-			Expression: gdast.V(oneofTrackingVar(oneof.Name)),
+			Expression: gdast.V(g.oneofTrackingVar(oneof)),
 			Cases:      cases,
 		})
 	}
@@ -78,7 +90,10 @@ func (g *generator) generateToString(m *ast.Message) gdast.Function {
 // message fields gate on `!= null`, and scalar/enum fields gate on the
 // proto3 zero value.
 func (g *generator) toStringFieldStatement(f *ast.Field) gdast.Statement {
-	fieldVar := "_" + f.Name
+	return g.toStringFieldStatementForVar(f, g.fieldStorageVar(f))
+}
+
+func (g *generator) toStringFieldStatementForVar(f *ast.Field, fieldVar string) gdast.Statement {
 	var condition gdast.Expression
 
 	switch {
@@ -128,8 +143,8 @@ func (g *generator) toStringFieldStatement(f *ast.Field) gdast.Statement {
 
 // toStringMapStatement renders the `if _name.size() > 0: parts.append(...)`
 // block for a map field.
-func toStringMapStatement(mf *ast.MapField) gdast.Statement {
-	fieldVar := "_" + mf.Name
+func (g *generator) toStringMapStatement(mf *ast.MapField) gdast.Statement {
+	fieldVar := g.mapStorageVar(mf)
 	condition := gdast.BinaryOp{
 		Left:  gdast.Call(fieldVar + ".size"),
 		Op:    ">",

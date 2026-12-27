@@ -28,7 +28,6 @@ func varintResultVar(name, code string) gdast.VarDeclaration {
 // per-field decode for its wire format.
 func (g *generator) generateFromBytes(
 	m *ast.Message,
-	oneofHelpers map[*ast.Oneof]string,
 	declarationNamespace map[string]bool,
 ) gdast.Function {
 	if isEmptyMessage(m) {
@@ -78,7 +77,7 @@ func (g *generator) generateFromBytes(
 	}
 	for _, o := range m.Oneofs {
 		for _, f := range o.Fields {
-			transition := newOneofTransition(o, f, oneofHelpers, declarationNamespace)
+			transition := g.newOneofTransition(o, f, declarationNamespace)
 			cases = append(cases, gdast.MatchCase{
 				Pattern: strconv.Itoa(f.Number),
 				Body:    g.fieldDeserialization(f, transition),
@@ -220,9 +219,12 @@ func (g *generator) fieldDeserialization(f *ast.Field, transition *oneofTransiti
 // singleFieldDeserialization decodes a non-repeated scalar/message/enum field
 // inline into its private storage variable, then advances `offset`. When
 // transition is non-nil, the group's transition helper runs after validation
-// succeeds and before writing the decoded value so sibling arms are cleared.
+// succeeds and before writing the decoded value into the group's storage slot.
 func (g *generator) singleFieldDeserialization(f *ast.Field, transition *oneofTransition) []gdast.Statement {
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
+	if transition != nil {
+		fieldVar = transition.storageVar
+	}
 	if g.isEnumField(f) {
 		return enumVarintAssign(fieldVar, g.renderedFieldType(f), transition)
 	}
@@ -260,7 +262,7 @@ func (g *generator) singleFieldDeserialization(f *ast.Field, transition *oneofTr
 // fixed) types must accept either packed or unpacked encodings; string,
 // bytes, and message types are always length-delimited per element.
 func (g *generator) repeatedFieldDeserialization(f *ast.Field) []gdast.Statement {
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
 	switch f.FieldType {
 	case "string":
 		return repeatedStringAppend(fieldVar)
@@ -726,7 +728,7 @@ func (g *generator) mapFieldDeserialization(mf *ast.MapField) []gdast.Statement 
 			Body:      g.mapEntryLoopBody(mf),
 		},
 		gdast.EmptyLine{},
-		rawf("_%s[map_key] = map_value", mf.Name),
+		rawf("%s[map_key] = map_value", g.mapStorageVar(mf)),
 		rawf("offset += length"),
 	)
 	return stmts

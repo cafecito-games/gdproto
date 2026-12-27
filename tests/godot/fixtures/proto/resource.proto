@@ -36,3 +36,52 @@ message StoredMessage {
     string label = 10;
   }
 }
+
+message ResourceOneofCategories {
+  option (gdproto.resource) = true;
+
+  string choice_storage = 1;
+
+  oneof choice {
+    int32 count = 2;
+    string label = 3;
+    bool active = 4;
+    float weight = 5;
+    bytes raw = 6;
+    ResourceMode mode = 7;
+    ResourceChild child = 8;
+    string name = 9;
+  }
+}
+
+message ResourceWithSetField {
+  option (gdproto.resource) = true;
+
+  string set = 1;
+  string set_2 = 2;
+
+  oneof choice {
+    int32 count = 3;
+    string label = 4;
+  }
+}
+
+message ResourceWithRepeatedSetField {
+  option (gdproto.resource) = true;
+
+  repeated string set = 1;
+
+  oneof choice {
+    int32 count = 2;
+  }
+}
+
+message ResourceWithMapSetField {
+  option (gdproto.resource) = true;
+
+  map<string, int32> set = 1;
+
+  oneof choice {
+    int32 count = 2;
+  }
+}

@@ -34,6 +34,7 @@ var conformanceFixtures = []conformanceFixture{
 	{name: "optional", protoPath: "../../tests/godot/fixtures/proto/optional.proto"},
 	{name: "collections", protoPath: "../../tests/godot/fixtures/proto/collections.proto"},
 	{name: "oneof", protoPath: "../../tests/godot/fixtures/proto/oneof.proto"},
+	{name: "resource", protoPath: "../../tests/godot/fixtures/proto/resource.proto"},
 }
 
 type conformanceProfile struct {

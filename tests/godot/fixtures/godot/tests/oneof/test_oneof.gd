@@ -376,3 +376,151 @@ func test_collision_named_field_and_oneof_helper_coexist():
 	expect_equal(msg.get_choice_case(), OneofCollideOneofHost.ChoiceOneOf.NUMBER)
 	expect_equal(msg.has_number(), true)
 	expect_equal(msg.get_number(), 19)
+
+
+func test_single_arm_oneof_and_same_case_overwrite():
+	var msg := OneofSingleArmOneofHost.new()
+	expect_equal(msg.get_only_case(), OneofSingleArmOneofHost.OnlyOneOf.UNSET)
+	expect_equal(msg.has_single_value(), false)
+	expect_equal(msg.get_single_value(), 0)
+
+	msg.set_single_value(10)
+	expect_equal(msg.get_only_case(), OneofSingleArmOneofHost.OnlyOneOf.SINGLE_VALUE)
+	expect_equal(msg.has_single_value(), true)
+	expect_equal(msg.get_single_value(), 10)
+
+	# Same-case overwrite replaces the stored value and preserves explicit zero.
+	msg.set_single_value(0)
+	expect_equal(msg.get_only_case(), OneofSingleArmOneofHost.OnlyOneOf.SINGLE_VALUE)
+	expect_equal(msg.has_single_value(), true)
+	expect_equal(msg.get_single_value(), 0)
+
+	var decoded_binary := OneofSingleArmOneofHost.new()
+	expect_equal(decoded_binary.from_bytes(msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_binary.get_only_case(), OneofSingleArmOneofHost.OnlyOneOf.SINGLE_VALUE)
+	expect_equal(decoded_binary.has_single_value(), true)
+	expect_equal(decoded_binary.get_single_value(), 0)
+
+	var decoded_text := OneofSingleArmOneofHost.new()
+	expect_equal(decoded_text.from_text(msg.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_text.get_only_case(), OneofSingleArmOneofHost.OnlyOneOf.SINGLE_VALUE)
+	expect_equal(decoded_text.has_single_value(), true)
+	expect_equal(decoded_text.get_single_value(), 0)
+
+
+func test_explicit_default_and_float_type_preservation_in_oneof():
+	# Empty bytes keeps RAW active across wire and text round-trips.
+	var empty_bytes_msg := OneofOneofHost.new()
+	empty_bytes_msg.set_raw(PackedByteArray())
+	var decoded_empty_bytes := OneofOneofHost.new()
+	expect_equal(decoded_empty_bytes.from_bytes(empty_bytes_msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	_assert_single_active_choice(decoded_empty_bytes, OneofOneofHost.ChoiceOneOf.RAW)
+	expect_equal(decoded_empty_bytes.get_raw(), PackedByteArray())
+	var text_empty_bytes := OneofOneofHost.new()
+	expect_equal(text_empty_bytes.from_text(empty_bytes_msg.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	_assert_single_active_choice(text_empty_bytes, OneofOneofHost.ChoiceOneOf.RAW)
+	expect_equal(text_empty_bytes.get_raw(), PackedByteArray())
+
+	# Explicit false bool keeps FLAG active across wire and text round-trips.
+	var false_flag_msg := OneofOneofHost.new()
+	false_flag_msg.set_flag(false)
+	var decoded_false_flag := OneofOneofHost.new()
+	expect_equal(decoded_false_flag.from_bytes(false_flag_msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	_assert_single_active_choice(decoded_false_flag, OneofOneofHost.ChoiceOneOf.FLAG)
+	expect_equal(decoded_false_flag.get_flag(), false)
+	var flag_variant: Variant = decoded_false_flag.get_flag()
+	expect_equal(typeof(flag_variant), TYPE_BOOL)
+
+	# Whole-number float 3.0 and fractional 1.5 preserve TYPE_FLOAT.
+	for sample_ratio in [3.0, 1.5]:
+		var float_msg := OneofOneofHost.new()
+		float_msg.set_ratio(sample_ratio)
+		var direct_variant: Variant = float_msg.get_ratio()
+		expect_equal(typeof(direct_variant), TYPE_FLOAT)
+		var decoded_float := OneofOneofHost.new()
+		expect_equal(decoded_float.from_bytes(float_msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+		_assert_single_active_choice(decoded_float, OneofOneofHost.ChoiceOneOf.RATIO)
+		var decoded_variant: Variant = decoded_float.get_ratio()
+		expect_equal(typeof(decoded_variant), TYPE_FLOAT)
+		expect_equal(is_equal_approx(decoded_float.get_ratio(), sample_ratio), true)
+
+	# Null message arm is handled safely by to_bytes, to_text, and _to_string.
+	var null_payload_msg := OneofOneofHost.new()
+	null_payload_msg.set_payload(null)
+	expect_equal(null_payload_msg.get_choice_case(), OneofOneofHost.ChoiceOneOf.PAYLOAD)
+	expect_equal(null_payload_msg.get_payload(), null)
+	expect_equal(null_payload_msg.to_bytes().size(), 0)
+	expect_equal(null_payload_msg.to_text(), "")
+	expect_equal(str(null_payload_msg), "OneofHost {  }")
+
+
+func test_hostile_storage_and_discriminator_collisions_round_trip():
+	var hostile := OneofHostileOneofHost.new()
+	hostile.set_choice_storage("regular-storage-field")
+	hostile.set_oneof_choice("regular-discriminator-field")
+	hostile.set_select_choice("regular-helper-field")
+	hostile.set_state(OneofHostileOneofHost.ArmState.ARM_STATE_ACTIVE)
+
+	var decoded_binary := OneofHostileOneofHost.new()
+	expect_equal(decoded_binary.from_bytes(hostile.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_binary.get_choice_storage(), "regular-storage-field")
+	expect_equal(decoded_binary.get_oneof_choice(), "regular-discriminator-field")
+	expect_equal(decoded_binary.get_select_choice(), "regular-helper-field")
+	expect_equal(decoded_binary.get_choice_case(), OneofHostileOneofHost.ChoiceOneOf.STATE)
+	expect_equal(decoded_binary.get_state(), OneofHostileOneofHost.ArmState.ARM_STATE_ACTIVE)
+
+	var payload := OneofOneofPayload.new()
+	payload.set_note("hostile-payload")
+	decoded_binary.set_payload(payload)
+	var decoded_text := OneofHostileOneofHost.new()
+	expect_equal(decoded_text.from_text(decoded_binary.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_text.get_choice_storage(), "regular-storage-field")
+	expect_equal(decoded_text.get_oneof_choice(), "regular-discriminator-field")
+	expect_equal(decoded_text.get_select_choice(), "regular-helper-field")
+	expect_equal(decoded_text.get_choice_case(), OneofHostileOneofHost.ChoiceOneOf.PAYLOAD)
+	expect_equal(decoded_text.get_payload().get_note(), "hostile-payload")
+	expect_equal(decoded_text.get_state(), OneofHostileOneofHost.ArmState.ARM_STATE_UNSPECIFIED)
+
+	# Arm literally named `choice_storage` inside `oneof choice`.
+	var arm_named := OneofArmNamedStorageOneofHost.new()
+	arm_named.set_choice_storage(404)
+	expect_equal(arm_named.get_choice_case(), OneofArmNamedStorageOneofHost.ChoiceOneOf.CHOICE_STORAGE)
+	expect_equal(arm_named.has_choice_storage(), true)
+	expect_equal(arm_named.get_choice_storage(), 404)
+	var decoded_arm_named := OneofArmNamedStorageOneofHost.new()
+	expect_equal(decoded_arm_named.from_bytes(arm_named.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_arm_named.get_choice_case(), OneofArmNamedStorageOneofHost.ChoiceOneOf.CHOICE_STORAGE)
+	expect_equal(decoded_arm_named.get_choice_storage(), 404)
+
+
+func test_scalar_wire_encodings_in_oneof_round_trip():
+	var msg := OneofScalarWireTypesOneofHost.new()
+
+	msg.set_sint32_arm(-12345)
+	var decoded := OneofScalarWireTypesOneofHost.new()
+	expect_equal(decoded.from_bytes(msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded.get_value_case(), OneofScalarWireTypesOneofHost.ValueOneOf.SINT32_ARM)
+	expect_equal(decoded.get_sint32_arm(), -12345)
+
+	msg.set_sint64_arm(-9876543210)
+	expect_equal(decoded.from_bytes(msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded.get_value_case(), OneofScalarWireTypesOneofHost.ValueOneOf.SINT64_ARM)
+	expect_equal(decoded.get_sint64_arm(), -9876543210)
+	expect_equal(decoded.get_sint32_arm(), 0)
+
+	msg.set_fixed32_arm(10203040)
+	expect_equal(decoded.from_bytes(msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded.get_value_case(), OneofScalarWireTypesOneofHost.ValueOneOf.FIXED32_ARM)
+	expect_equal(decoded.get_fixed32_arm(), 10203040)
+
+	msg.set_sfixed64_arm(-5566778899)
+	expect_equal(decoded.from_bytes(msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded.get_value_case(), OneofScalarWireTypesOneofHost.ValueOneOf.SFIXED64_ARM)
+	expect_equal(decoded.get_sfixed64_arm(), -5566778899)
+
+	msg.set_double_arm(3.0)
+	expect_equal(decoded.from_bytes(msg.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded.get_value_case(), OneofScalarWireTypesOneofHost.ValueOneOf.DOUBLE_ARM)
+	var double_variant: Variant = decoded.get_double_arm()
+	expect_equal(typeof(double_variant), TYPE_FLOAT)
+	expect_equal(is_equal_approx(decoded.get_double_arm(), 3.0), true)

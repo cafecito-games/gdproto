@@ -7,9 +7,23 @@ import (
 	"github.com/cafecito-games/gdproto/internal/gdast"
 )
 
+var toBytesOneofEnclosingLocals = []string{
+	"entry",
+	"item",
+	"key",
+	"msg_data",
+	"result",
+	"str_data",
+	"value",
+}
+
 // generateToBytes builds the `to_bytes` method that serializes a message
 // instance to a PackedByteArray using the proto wire format.
-func (g *generator) generateToBytes(m *ast.Message) gdast.Function {
+func (g *generator) generateToBytes(
+	m *ast.Message,
+	names accessorNames,
+	declarationNamespace map[string]bool,
+) gdast.Function {
 	if isEmptyMessage(m) {
 		return gdast.Function{
 			Name:       "to_bytes",
@@ -33,8 +47,9 @@ func (g *generator) generateToBytes(m *ast.Message) gdast.Function {
 	for _, f := range m.Fields {
 		body = append(body, g.fieldSerialization(f)...)
 	}
+	armLocal := allocateCollisionSafeLocal("arm_value", declarationNamespace, toBytesOneofEnclosingLocals)
 	for _, oneof := range m.Oneofs {
-		body = append(body, g.oneofSerialization(oneof)...)
+		body = append(body, g.oneofSerialization(oneof, names, armLocal)...)
 	}
 	for _, mf := range m.Maps {
 		body = append(body, g.mapSerialization(mf)...)
@@ -52,16 +67,36 @@ func (g *generator) generateToBytes(m *ast.Message) gdast.Function {
 // oneofSerialization emits the `match _oneof_<group>` block that serializes
 // whichever member of the oneof is currently set; the UNSET case emits no
 // bytes by virtue of being absent from the match.
-func (g *generator) oneofSerialization(oneof *ast.Oneof) []gdast.Statement {
+func (g *generator) oneofSerialization(
+	oneof *ast.Oneof,
+	names accessorNames,
+	armLocal string,
+) []gdast.Statement {
 	cases := make([]gdast.MatchCase, 0, len(oneof.Fields))
 	for _, f := range oneof.Fields {
 		tag := (f.Number << 3) | g.fieldWireType(f)
-		fieldVar := "_" + f.Name
-		caseBody := []gdast.Statement{
-			gdast.Comment{Text: fmt.Sprintf("Field %s", f.Name)},
+		armDeclaration := gdast.Var(
+			armLocal,
+			g.renderedFieldType(f),
+			gdast.Call(names.get("get_"+f.Name)),
+		)
+		encodeStatements := []gdast.Statement{
 			rawf("result.append_array(ProtoCoreUtils.encode_varint(%d))", tag),
 		}
-		caseBody = append(caseBody, g.valueSerialization("result", fieldVar, f)...)
+		encodeStatements = append(encodeStatements, g.valueSerialization("result", armLocal, f)...)
+
+		caseBody := []gdast.Statement{
+			gdast.Comment{Text: fmt.Sprintf("Field %s", f.Name)},
+			armDeclaration,
+		}
+		if isMessageType(f) {
+			caseBody = append(caseBody, gdast.IfStatement{
+				Condition: gdast.Ne(gdast.V(armLocal), gdast.Lit(nil)),
+				Body:      encodeStatements,
+			})
+		} else {
+			caseBody = append(caseBody, encodeStatements...)
+		}
 		cases = append(cases, gdast.MatchCase{
 			Pattern: oneofEnumQualified(oneof.Name, f.Name),
 			Body:    caseBody,
@@ -70,7 +105,7 @@ func (g *generator) oneofSerialization(oneof *ast.Oneof) []gdast.Statement {
 	return []gdast.Statement{
 		gdast.Comment{Text: fmt.Sprintf("Oneof group %s", oneof.Name)},
 		gdast.MatchStatement{
-			Expression: gdast.V(oneofTrackingVar(oneof.Name)),
+			Expression: gdast.V(g.oneofTrackingVar(oneof)),
 			Cases:      cases,
 		},
 	}
@@ -80,7 +115,7 @@ func (g *generator) oneofSerialization(oneof *ast.Oneof) []gdast.Statement {
 // serializes a single regular or oneof field.
 func (g *generator) fieldSerialization(f *ast.Field) []gdast.Statement {
 	tag := (f.Number << 3) | g.fieldWireType(f)
-	fieldVar := "_" + f.Name
+	fieldVar := g.fieldStorageVar(f)
 
 	if f.Repeated {
 		forBody := []gdast.Statement{
@@ -224,7 +259,7 @@ func valueSerializationForType(target, valueExpression, protoType string) []gdas
 // mapSerialization emits the comment and for-loop block that serializes a map
 // field as a sequence of length-delimited entry messages.
 func (g *generator) mapSerialization(mf *ast.MapField) []gdast.Statement {
-	fieldVar := "_" + mf.Name
+	fieldVar := g.mapStorageVar(mf)
 	tag := (mf.Number << 3) | wireTypeLengthDelimited
 	keyTag := (1 << 3) | wireType(mf.KeyType)
 	valueTag := (2 << 3) | g.mapValueWireType(mf)
