@@ -90,44 +90,106 @@ message Ping {}`, "ping.proto")
 	assert.True(t, generator.HasMessages(emptyFile, enumOnlyFile, messageFile))
 }
 
-func TestGenerateRuntimeBaseClassesDefaultEmpty(t *testing.T) {
-	file := mustParseProtoFile(t, `syntax = "proto3";
+func TestGenerateRuntimeBaseClassesDefaultVarintStateAndMangling(t *testing.T) {
+	t.Run("non-colliding schema emits preferred varint state and helper without export annotations", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
+message Ping {
+  int32 count = 1;
+}`, "ping.proto")
+		entries := []generator.FileEntry{{File: file, Filename: "ping.proto"}}
+
+		baseClasses, err := generator.GenerateRuntimeBaseClasses(entries)
+		require.NoError(t, err)
+		require.Len(t, baseClasses, 2)
+
+		baseClassesAgain, err := generator.GenerateRuntimeBaseClasses(entries)
+		require.NoError(t, err)
+		require.Len(t, baseClassesAgain, 2)
+
+		protoMessage := baseClasses[0]
+		assert.Equal(t, generator.ProtoMessageFilename, protoMessage.Filename)
+		assert.Equal(t, generator.ProtoMessageClassName, protoMessage.ClassName)
+		require.NotNil(t, protoMessage.Class)
+		protoMessageSource := mustSource(t, protoMessage)
+		assert.Equal(t, protoMessageSource, mustSource(t, baseClassesAgain[0]))
+		assert.Contains(t, protoMessageSource, "class_name ProtoMessage\n")
+		assert.Contains(t, protoMessageSource, "extends RefCounted\n")
+
+		protoResourceMessage := baseClasses[1]
+		assert.Equal(t, generator.ProtoResourceMessageFilename, protoResourceMessage.Filename)
+		assert.Equal(t, generator.ProtoResourceMessageClassName, protoResourceMessage.ClassName)
+		require.NotNil(t, protoResourceMessage.Class)
+		protoResourceSource := mustSource(t, protoResourceMessage)
+		assert.Equal(t, protoResourceSource, mustSource(t, baseClassesAgain[1]))
+		assert.Contains(t, protoResourceSource, "class_name ProtoResourceMessage\n")
+		assert.Contains(t, protoResourceSource, "extends Resource\n")
+
+		for _, source := range []string{protoMessageSource, protoResourceSource} {
+			assert.Contains(t, source, "var _varint_value: int = 0\n")
+			assert.Contains(t, source, "var _varint_size: int = 0\n")
+			assert.Contains(t, source, "func _decode_varint(data: PackedByteArray, offset: int) -> bool:\n")
+			assert.Contains(t, source, "while offset + size < data.size():\n")
+			assert.Contains(t, source, "result |= (current_byte & 0x7f) << shift\n")
+			assert.Contains(t, source, "if shift > 63:\n\t\t\tbreak\n")
+			assert.Contains(t, source, "\t_varint_value = 0\n\t_varint_size = -1\n\treturn false\n")
+			assert.NotContains(t, source, "@export")
+		}
+	})
+
+	t.Run("colliding schema mangles default base class varint members and generated from_bytes references", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
 message Sample {
   int64 varint_value = 1;
   int32 varint_size = 2;
   bool decode_varint = 3;
 }`, "sample.proto")
-	entries := []generator.FileEntry{{File: file, Filename: "sample.proto"}}
+		entries := []generator.FileEntry{{File: file, Filename: "sample.proto"}}
 
-	baseClasses, err := generator.GenerateRuntimeBaseClasses(entries)
-	require.NoError(t, err)
-	require.Len(t, baseClasses, 2)
+		names, err := generator.AllocateBaseClassNames(entries)
+		require.NoError(t, err)
+		assert.Equal(t, "_varint_value_2", names.Resolve("_varint_value"))
+		assert.Equal(t, "_varint_size_2", names.Resolve("_varint_size"))
+		assert.Equal(t, "_decode_varint_2", names.Resolve("_decode_varint"))
 
-	baseClassesAgain, err := generator.GenerateRuntimeBaseClasses(entries)
-	require.NoError(t, err)
-	require.Len(t, baseClassesAgain, 2)
+		baseClasses, err := generator.GenerateRuntimeBaseClasses(entries)
+		require.NoError(t, err)
+		require.Len(t, baseClasses, 2)
+		for _, baseClass := range baseClasses {
+			source := mustSource(t, baseClass)
+			assert.Contains(t, source, "var _varint_value_2: int = 0\n")
+			assert.Contains(t, source, "var _varint_size_2: int = 0\n")
+			assert.Contains(t, source, "func _decode_varint_2(data: PackedByteArray, offset: int) -> bool:\n")
+			assert.NotContains(t, source, "@export")
+		}
 
-	protoMessage := baseClasses[0]
-	assert.Equal(t, generator.ProtoMessageFilename, protoMessage.Filename)
-	assert.Equal(t, generator.ProtoMessageClassName, protoMessage.ClassName)
-	require.NotNil(t, protoMessage.Class)
-	protoMessageSource := mustSource(t, protoMessage)
-	assert.Equal(t, protoMessageSource, mustSource(t, baseClassesAgain[0]))
-	assert.Contains(t, protoMessageSource, "class_name ProtoMessage\n")
-	assert.Contains(t, protoMessageSource, "extends RefCounted\n")
-	assert.NotContains(t, protoMessageSource, "var ")
-	assert.NotContains(t, protoMessageSource, "func ")
+		files, err := generator.Generate(file, "sample.proto", nil)
+		require.NoError(t, err)
+		sample := findFile(files, "SampleSample")
+		require.NotNil(t, sample)
+		sampleSource := mustSource(t, *sample)
+		assert.Contains(t, sampleSource, "if not _decode_varint_2(data, offset):")
+		assert.Contains(t, sampleSource, "var tag: int = _varint_value_2")
+		assert.Contains(t, sampleSource, "offset += _varint_size_2")
+		assert.Contains(t, sampleSource, "_varint_value = _varint_value_2")
+		assert.Contains(t, sampleSource, "_varint_size = _varint_value_2")
+		assert.Contains(t, sampleSource, "_decode_varint = _varint_value_2 != 0")
+	})
 
-	protoResourceMessage := baseClasses[1]
-	assert.Equal(t, generator.ProtoResourceMessageFilename, protoResourceMessage.Filename)
-	assert.Equal(t, generator.ProtoResourceMessageClassName, protoResourceMessage.ClassName)
-	require.NotNil(t, protoResourceMessage.Class)
-	protoResourceSource := mustSource(t, protoResourceMessage)
-	assert.Equal(t, protoResourceSource, mustSource(t, baseClassesAgain[1]))
-	assert.Contains(t, protoResourceSource, "class_name ProtoResourceMessage\n")
-	assert.Contains(t, protoResourceSource, "extends Resource\n")
-	assert.NotContains(t, protoResourceSource, "var ")
-	assert.NotContains(t, protoResourceSource, "func ")
+	t.Run("empty explicit specs emit empty base class shells", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
+message Ping {}`, "ping.proto")
+		baseClasses, err := generator.GenerateRuntimeBaseClassesWithSpecs(
+			[]generator.FileEntry{{File: file, Filename: "ping.proto"}},
+			nil,
+		)
+		require.NoError(t, err)
+		require.Len(t, baseClasses, 2)
+		for _, baseClass := range baseClasses {
+			source := mustSource(t, baseClass)
+			assert.NotContains(t, source, "var ")
+			assert.NotContains(t, source, "func ")
+		}
+	})
 }
 
 func TestGeneratedMessageInheritanceAcrossKindsAndNesting(t *testing.T) {
@@ -569,8 +631,11 @@ message SetMapResource {
 			})
 		}
 		require.True(t, discoveredIdentifiers["end_offset"], "expected end_offset in kitchen-sink AST")
-		require.True(t, discoveredIdentifiers["skip_length_result"], "expected skip_length_result in kitchen-sink AST")
+		require.True(t, discoveredIdentifiers["byte_len"], "expected byte_len in kitchen-sink AST")
 		require.True(t, discoveredIdentifiers["entry_msg_result"], "expected entry_msg_result in kitchen-sink AST")
+		require.False(t, discoveredIdentifiers["tag_result"], "tag_result must not be emitted in kitchen-sink AST")
+		require.False(t, discoveredIdentifiers["skip_result"], "skip_result must not be emitted in kitchen-sink AST")
+		require.False(t, discoveredIdentifiers["skip_length_result"], "skip_length_result must not be emitted in kitchen-sink AST")
 
 		specs := make([]generator.BaseClassMemberSpec, 0, len(discoveredIdentifiers))
 		for identifier := range discoveredIdentifiers {
@@ -589,8 +654,6 @@ message SetMapResource {
 		minimalFile := mustParseProtoFile(t, `syntax = "proto3"; message Minimal { int32 x = 1; }`, "minimal.proto")
 		for _, fixedLocal := range []string{
 			"end_offset",
-			"skip_result",
-			"skip_length_result",
 			"byte_len",
 			"msg_len",
 			"entry_msg_data",
@@ -745,31 +808,24 @@ message HostileLegacyOneofStored {
 `
 	file := mustParseProtoFile(t, schema, "hostile.proto")
 	entries := []generator.FileEntry{{File: file, Filename: "hostile.proto"}}
-	specs := append(sampleVarintBaseClassSpecs(), generator.BaseClassMemberSpec{
-		PreferredName: "end_offset",
-		Build: func(names generator.BaseClassNames) gdast.Node {
-			return gdast.VarDeclaration{
-				Name:         names.Resolve("end_offset"),
-				TypeHint:     "int",
-				InitialValue: gdast.Lit(0),
-			}
-		},
-	})
 
-	files, names, err := generator.GenerateWithBaseClassSpecs(
-		file,
-		"hostile.proto",
-		nil,
-		generator.DefaultOptions(),
-		specs,
-	)
+	names, err := generator.AllocateBaseClassNames(entries)
 	require.NoError(t, err)
 	require.Equal(t, "_varint_value_3", names.Resolve("_varint_value"))
 	require.Equal(t, "_varint_size_2", names.Resolve("_varint_size"))
 	require.Equal(t, "_decode_varint_2", names.Resolve("_decode_varint"))
-	require.Equal(t, "end_offset_2", names.Resolve("end_offset"))
 
-	baseClasses, err := generator.GenerateRuntimeBaseClassesWithSpecs(entries, specs)
+	customNames, err := generator.AllocateBaseClassNamesWithSpecs(
+		entries,
+		[]generator.BaseClassMemberSpec{{PreferredName: "end_offset"}},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "end_offset_2", customNames.Resolve("end_offset"))
+
+	files, err := generator.Generate(file, "hostile.proto", nil)
+	require.NoError(t, err)
+
+	baseClasses, err := generator.GenerateRuntimeBaseClasses(entries)
 	require.NoError(t, err)
 
 	projectDir := t.TempDir()
@@ -831,20 +887,21 @@ func _init() -> void:
 		push_error("unexpected plain hierarchy")
 		quit(1)
 		return
-	plain.set_varint_value(1234)
-	plain.set_varint_value_2(5678)
-	plain.set_varint_size(9)
+	plain.set_varint_value(-9223372036854775808)
+	plain.set_varint_value_2(9001)
+	plain.set_varint_size(-1)
 	plain.set_decode_varint(true)
-	if not plain._decode_varint_2(PackedByteArray([42]), 0):
-		push_error("base helper failed")
+	var decoded_plain: HostileHostilePlain = HostileHostilePlain.new()
+	if decoded_plain.from_bytes(plain.to_bytes()) != ProtoCoreUtils.ProtobufError.NO_ERRORS:
+		push_error("plain round-trip failed")
 		quit(1)
 		return
-	if plain._varint_value_3 != 42 or plain._varint_size_2 != 1:
-		push_error("mangled base scratch state mismatch")
+	if decoded_plain.get_varint_value() != -9223372036854775808 or decoded_plain.get_varint_value_2() != 9001:
+		push_error("plain decoded int64 fields mismatch")
 		quit(1)
 		return
-	if plain.get_varint_value() != 1234 or plain.get_varint_size() != 9 or not plain.get_decode_varint():
-		push_error("message field state clobbered by base helper")
+	if decoded_plain.get_varint_size() != -1 or not decoded_plain.get_decode_varint():
+		push_error("plain decoded fields clobbered by base helper")
 		quit(1)
 		return
 
@@ -857,13 +914,14 @@ func _init() -> void:
 	stored.set_varint_size(3)
 	stored.set_decode_varint(true)
 	stored.set_count(0)
-	if not stored._decode_varint_2(PackedByteArray([99]), 0):
-		push_error("resource base helper failed")
+	var decoded_stored: HostileHostileStored = HostileHostileStored.new()
+	if decoded_stored.from_bytes(stored.to_bytes()) != ProtoCoreUtils.ProtobufError.NO_ERRORS:
+		push_error("resource round-trip failed")
 		quit(1)
 		return
 
 	var save_path: String = "res://saved_hostile.tres"
-	if ResourceSaver.save(stored, save_path) != OK:
+	if ResourceSaver.save(decoded_stored, save_path) != OK:
 		push_error("ResourceSaver.save failed")
 		quit(1)
 		return

@@ -282,3 +282,29 @@ func (t TernaryOp) ToGDScript(_ int) string {
 }
 
 func (TernaryOp) expression() {}
+
+// Parenthesized wraps an inner expression in parentheses so operator
+// precedence is preserved explicitly when rendered.
+type Parenthesized struct {
+	Expression Expression
+}
+
+// ToGDScript renders `(expression)`.
+func (p Parenthesized) ToGDScript(_ int) string {
+	return "(" + p.Expression.ToGDScript(0) + ")"
+}
+
+func (Parenthesized) expression() {}
+
+// HexLiteral renders an unsigned integer in lowercase hexadecimal form
+// (`0x...`).
+type HexLiteral struct {
+	Value uint64
+}
+
+// ToGDScript formats Value as a `0x`-prefixed lowercase hexadecimal literal.
+func (h HexLiteral) ToGDScript(_ int) string {
+	return "0x" + strconv.FormatUint(h.Value, 16)
+}
+
+func (HexLiteral) expression() {}

@@ -75,3 +75,46 @@ func test_message_valued_map_round_trip():
 	var m := decoded.get_string_to_message()
 	expect_equal(m["k"].get_id(), 99)
 	expect_equal(m["k"].get_name(), "named")
+
+
+func test_interleaved_nested_messages_and_map_truncation_errors():
+	# Interleave nested messages, message-valued maps, scalar maps, and trailing
+	# varints in one wire buffer to verify child decodes never clobber parent state.
+	var first_chunk := CollectionsBag.new()
+	var child_item := first_chunk.add_items()
+	child_item.set_id(300)
+	child_item.set_name("nested-item")
+	var map_item := CollectionsItemEntry.new()
+	map_item.set_id(-500)
+	map_item.set_name("map-nested")
+	first_chunk.add_string_to_message("nested", map_item)
+
+	var second_chunk := CollectionsBag.new()
+	second_chunk.add_numbers(-1)
+	second_chunk.add_numbers(16384)
+	second_chunk.add_string_to_int("after_nested", 777)
+
+	var combined := PackedByteArray()
+	combined.append_array(first_chunk.to_bytes())
+	combined.append_array(second_chunk.to_bytes())
+
+	var decoded := CollectionsBag.new()
+	expect_equal(decoded.from_bytes(combined), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded.get_items().size(), 1)
+	expect_equal(decoded.get_items()[0].get_id(), 300)
+	expect_equal(decoded.get_items()[0].get_name(), "nested-item")
+	expect_equal(decoded.get_string_to_message()["nested"].get_id(), -500)
+	expect_equal(decoded.get_numbers(), [-1, 16384] as Array[int])
+	expect_equal(decoded.get_string_to_int()["after_nested"], 777)
+
+	# Map entry (string_to_int = field 4, wire type 2 => 0x22) with truncated entry tag -> VARINT_NOT_FOUND.
+	expect_equal(
+		CollectionsBag.new().from_bytes(PackedByteArray([0x22, 0x01, 0x80])),
+		ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND,
+	)
+
+	# Map entry with key tag 0x0a and truncated string length prefix -> LENGTH_DELIMITED_SIZE_NOT_FOUND.
+	expect_equal(
+		CollectionsBag.new().from_bytes(PackedByteArray([0x22, 0x02, 0x0a, 0x80])),
+		ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND,
+	)

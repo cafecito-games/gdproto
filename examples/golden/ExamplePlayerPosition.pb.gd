@@ -66,11 +66,10 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 
 	while offset < data.size():
 		# Read field tag
-		var tag_result: Dictionary[String, int] = ProtoCoreUtils.decode_varint(data, offset)
-		if tag_result["size"] == -1:
+		if not _decode_varint(data, offset):
 			return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-		var tag: int = tag_result["value"]
-		offset += tag_result["size"]
+		var tag: int = _varint_value
+		offset += _varint_size
 
 		var field_number: int = ProtoCoreUtils.get_field_number(tag)
 		var wire_type: int = ProtoCoreUtils.get_wire_type(tag)
@@ -98,23 +97,15 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				# Skip unknown field
 				match wire_type:
 					0:  # Varint
-						var skip_result: Dictionary[String, int] = ProtoCoreUtils.decode_varint(
-								data,
-								offset
-						)
-						if skip_result["size"] == -1:
+						if not _decode_varint(data, offset):
 							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-						offset += skip_result["size"]
+						offset += _varint_size
 					1:  # Fixed64
 						offset += 8
 					2:  # Length-delimited
-						var skip_length_result: Dictionary[String, int] = ProtoCoreUtils.decode_varint(
-								data,
-								offset
-						)
-						if skip_length_result["size"] == -1:
+						if not _decode_varint(data, offset):
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-						offset += skip_length_result["size"] + skip_length_result["value"]
+						offset += _varint_size + _varint_value
 					5:  # Fixed32
 						offset += 4
 					_:

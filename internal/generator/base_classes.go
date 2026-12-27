@@ -20,6 +20,10 @@ const (
 	ProtoMessageClassName         = "ProtoMessage"
 	ProtoResourceMessageFilename  = "proto_resource_message.gd"
 	ProtoResourceMessageClassName = "ProtoResourceMessage"
+
+	baseClassVarintValueName  = "_varint_value"
+	baseClassVarintSizeName   = "_varint_size"
+	baseClassDecodeVarintName = "_decode_varint"
 )
 
 // reservedCoreRuntimeClassNames lists global GDScript class_name identifiers
@@ -62,8 +66,6 @@ var reservedGeneratedMethodLocals = []string{
 	"entry_name_result",
 	"entry_offset",
 	"entry_tag",
-	"entry_tag_result",
-	"entry_wire_type",
 	"enum_name",
 	"enum_result",
 	"enum_value",
@@ -83,9 +85,7 @@ var reservedGeneratedMethodLocals = []string{
 	"key",
 	"key_data",
 	"key_msg_data",
-	"len_result",
 	"length",
-	"length_result",
 	"map_key",
 	"map_value",
 	"msg_data",
@@ -100,20 +100,15 @@ var reservedGeneratedMethodLocals = []string{
 	"next_case",
 	"num_result",
 	"offset",
-	"packed_end",
 	"parse_result",
 	"parts",
 	"pos",
 	"property",
 	"result",
-	"skip_len",
-	"skip_length_result",
-	"skip_result",
 	"str_data",
 	"str_len",
 	"str_result",
 	"tag",
-	"tag_result",
 	"text",
 	"text_value",
 	"value",
@@ -123,8 +118,102 @@ var reservedGeneratedMethodLocals = []string{
 }
 
 // defaultBaseClassMemberSpecs holds the shared instance members and helpers
-// emitted on ProtoMessage and ProtoResourceMessage by default.
-var defaultBaseClassMemberSpecs []BaseClassMemberSpec
+// emitted on ProtoMessage and ProtoResourceMessage by default. The varint
+// scratch fields intentionally omit @export and @export_storage annotations so
+// ResourceSaver never serializes transient decode state into .tres/.res files.
+var defaultBaseClassMemberSpecs = []BaseClassMemberSpec{
+	{
+		PreferredName: baseClassVarintValueName,
+		Build: func(names BaseClassNames) gdast.Node {
+			return gdast.VarDeclaration{
+				Name:         names.Resolve(baseClassVarintValueName),
+				TypeHint:     "int",
+				InitialValue: gdast.Lit(0),
+			}
+		},
+	},
+	{
+		PreferredName: baseClassVarintSizeName,
+		Build: func(names BaseClassNames) gdast.Node {
+			return gdast.VarDeclaration{
+				Name:         names.Resolve(baseClassVarintSizeName),
+				TypeHint:     "int",
+				InitialValue: gdast.Lit(0),
+			}
+		},
+	},
+	{
+		PreferredName: baseClassDecodeVarintName,
+		Build:         buildBaseClassDecodeVarint,
+	},
+}
+
+func buildBaseClassDecodeVarint(names BaseClassNames) gdast.Node {
+	varintValue := names.Resolve(baseClassVarintValueName)
+	varintSize := names.Resolve(baseClassVarintSizeName)
+	decodeVarint := names.Resolve(baseClassDecodeVarintName)
+
+	return gdast.Function{
+		Name: decodeVarint,
+		Parameters: []gdast.Parameter{
+			{Name: "data", TypeHint: "PackedByteArray"},
+			{Name: "offset", TypeHint: "int"},
+		},
+		ReturnType: "bool",
+		Body: []gdast.Statement{
+			gdast.Var("result", "int", gdast.Lit(0)),
+			gdast.Var("shift", "int", gdast.Lit(0)),
+			gdast.Var("size", "int", gdast.Lit(0)),
+			gdast.EmptyLine{},
+			gdast.WhileStatement{
+				Condition: gdast.Lt(
+					gdast.Add(gdast.V("offset"), gdast.V("size")),
+					gdast.Call(gdast.Attr(gdast.V("data"), "size")),
+				),
+				Body: []gdast.Statement{
+					gdast.Var(
+						"current_byte",
+						"int",
+						gdast.Subscript{
+							Object: gdast.V("data"),
+							Key:    gdast.Add(gdast.V("offset"), gdast.V("size")),
+						},
+					),
+					gdast.Assign(
+						"result",
+						gdast.BinaryOp{
+							Left:  gdast.Paren(gdast.BinaryOp{Left: gdast.V("current_byte"), Op: "&", Right: gdast.Hex(0x7f)}),
+							Op:    "<<",
+							Right: gdast.V("shift"),
+						},
+						"|=",
+					),
+					gdast.Assign("size", gdast.Lit(1), "+="),
+					gdast.IfStatement{
+						Condition: gdast.Eq(
+							gdast.Paren(gdast.BinaryOp{Left: gdast.V("current_byte"), Op: "&", Right: gdast.Hex(0x80)}),
+							gdast.Lit(0),
+						),
+						Body: []gdast.Statement{
+							gdast.Assign(varintValue, gdast.V("result")),
+							gdast.Assign(varintSize, gdast.V("size")),
+							gdast.Ret(gdast.Lit(true)),
+						},
+					},
+					gdast.Assign("shift", gdast.Lit(7), "+="),
+					gdast.IfStatement{
+						Condition: gdast.Gt(gdast.V("shift"), gdast.Lit(63)),
+						Body:      []gdast.Statement{gdast.BreakStatement{}},
+					},
+				},
+			},
+			gdast.EmptyLine{},
+			gdast.Assign(varintValue, gdast.Lit(0)),
+			gdast.Assign(varintSize, gdast.Lit(-1)),
+			gdast.Ret(gdast.Lit(false)),
+		},
+	}
+}
 
 // HasMessages reports whether at least one proto file declares a message.
 // Runtime base classes are emitted if and only if at least one message is

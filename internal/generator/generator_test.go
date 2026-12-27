@@ -437,9 +437,10 @@ func TestGenerateFromBytesScalar(t *testing.T) {
 		"var offset: int = 0",
 		"while offset < data.size():",
 		"# Read field tag",
-		"var tag_result: Dictionary[String, int] = ProtoCoreUtils.decode_varint(data, offset)",
-		`if tag_result["size"] == -1:`,
+		"if not _decode_varint(data, offset):",
 		"return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+		"var tag: int = _varint_value",
+		"offset += _varint_size",
 		"var field_number: int = ProtoCoreUtils.get_field_number(tag)",
 		"var wire_type: int = ProtoCoreUtils.get_wire_type(tag)",
 		"match field_number:",
@@ -498,8 +499,9 @@ func TestGenerateFromBytesComplex(t *testing.T) {
 		"# Field username",
 		"_username = ProtoCoreUtils.decode_string(data, offset, length)",
 		"# Field level",
-		"var result: Dictionary[String, int] = ProtoCoreUtils.decode_varint(data, offset)",
-		`_level = result["value"]`,
+		"if not _decode_varint(data, offset):",
+		"_level = _varint_value",
+		"offset += _varint_size",
 		"# Field position",
 		"_position = ExamplePosition.new()",
 		"var msg_result: ProtoCoreUtils.ProtobufError = _position.from_bytes(msg_data)",
@@ -518,7 +520,9 @@ func TestGenerateFromBytesComplex(t *testing.T) {
 		"# Entry key",
 		"map_key = ProtoCoreUtils.decode_string(entry_data, entry_offset, str_len)",
 		"# Entry value",
-		`map_value = result["value"]`,
+		"if not _decode_varint(entry_data, entry_offset):",
+		"map_value = _varint_value",
+		"entry_offset += _varint_size",
 		"_stats[map_key] = map_value",
 	} {
 		if !strings.Contains(out, want) {
@@ -879,7 +883,7 @@ func TestGenerateMapEnumUsesVarintPaths(t *testing.T) {
 	if strings.Contains(got, "var value_msg_data: PackedByteArray = value.to_bytes()") {
 		t.Fatalf("map enum value incorrectly serialized as message:\n%s", got)
 	}
-	if !strings.Contains(got, `map_value = result["value"] as MapEnumColor.Color`) {
+	if !strings.Contains(got, "map_value = _varint_value as MapEnumColor.Color") {
 		t.Fatalf("missing enum varint deserialization path:\n%s", got)
 	}
 }
@@ -1429,4 +1433,126 @@ message Stored {
 	assert.Contains(t, got, "func get_name_pb2() -> String:")
 	assert.Contains(t, got, "func set_name_pb(value: String) -> void:")
 	assert.Contains(t, got, "func get_name_pb() -> String:")
+}
+
+func TestFromBytesEliminatesPerVarintDictionaryAllocation(t *testing.T) {
+	t.Run("all varint decode sites use base class instance state without Dictionary locals", func(t *testing.T) {
+		const schema = `syntax = "proto3";
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_ACTIVE = 1;
+}
+
+message Child {
+  int64 id = 1;
+}
+
+message Everything {
+  int32 v_int32 = 1;
+  int64 v_int64 = 2;
+  uint32 v_uint32 = 3;
+  uint64 v_uint64 = 4;
+  bool v_bool = 5;
+  sint32 v_sint32 = 6;
+  sint64 v_sint64 = 7;
+  Mode v_enum = 8;
+  string v_string = 9;
+  bytes v_bytes = 10;
+  Child v_child = 11;
+  optional int32 opt_int = 12;
+
+  repeated int32 rep_int = 13;
+  repeated bool rep_bool = 14;
+  repeated sint32 rep_sint32 = 15;
+  repeated sint64 rep_sint64 = 16;
+  repeated Mode rep_enum = 17;
+  repeated string rep_string = 18;
+  repeated bytes rep_bytes = 19;
+  repeated Child rep_child = 20;
+
+  map<int32, int64> map_varint = 21;
+  map<sint64, sint32> map_zigzag = 22;
+  map<bool, Mode> map_bool_enum = 23;
+  map<string, string> map_string = 24;
+  map<int32, bytes> map_bytes = 25;
+  map<string, Child> map_message = 26;
+  map<int32, bool> map_bool_val = 27;
+
+  oneof choice {
+    int64 arm_int = 28;
+    bool arm_bool = 29;
+    sint64 arm_sint = 30;
+    Mode arm_enum = 31;
+    string arm_string = 32;
+    bytes arm_bytes = 33;
+    Child arm_child = 34;
+  }
+}
+`
+		files := generateFromSource(t, schema, "everything.proto")
+		everything := findFile(files, "EverythingEverything")
+		require.NotNil(t, everything)
+		rendered := mustSource(t, *everything)
+
+		fromBytesBody := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+		assert.NotContains(t, fromBytesBody, "Dictionary")
+		assert.NotContains(t, fromBytesBody, "ProtoCoreUtils.decode_varint(")
+		assert.NotContains(t, fromBytesBody, `["value"]`)
+		assert.NotContains(t, fromBytesBody, `["size"]`)
+
+		for _, want := range []string{
+			"if not _decode_varint(data, offset):\n\t\t\treturn ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND",
+			"var tag: int = _varint_value\n\t\toffset += _varint_size",
+			"if not _decode_varint(data, offset):\n\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND",
+			"return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH",
+			"if not _decode_varint(entry_data, entry_offset):",
+			"var entry_tag: int = _varint_value\n\t\t\t\t\tentry_offset += _varint_size",
+			"offset += _varint_size + _varint_value",
+			"_v_sint32 = ProtoCoreUtils.decode_zigzag32(_varint_value)",
+			"_v_sint64 = ProtoCoreUtils.decode_zigzag64(_varint_value)",
+			"_rep_sint32.append(ProtoCoreUtils.decode_zigzag32(_varint_value))",
+			"_rep_sint64.append(ProtoCoreUtils.decode_zigzag64(_varint_value))",
+			"_rep_enum.append(_varint_value as EverythingMode.Mode)",
+			"map_key = ProtoCoreUtils.decode_zigzag64(_varint_value)",
+			"map_value = ProtoCoreUtils.decode_zigzag32(_varint_value)",
+			"var str_len: int = _varint_value",
+			"var byte_len: int = _varint_value",
+			"var msg_len: int = _varint_value",
+		} {
+			assert.Contains(t, fromBytesBody, want)
+		}
+	})
+
+	t.Run("colliding oneof and regular fields mangle base varint calls in from_bytes", func(t *testing.T) {
+		const collidingSchema = `syntax = "proto3";
+message CollidingOneof {
+  bool decode_varint = 1;
+  map<string, int64> entries = 2;
+  oneof choice {
+    int64 varint_value = 3;
+    int32 varint_size = 4;
+  }
+}
+`
+		files := generateFromSource(t, collidingSchema, "colliding_oneof.proto")
+		colliding := findFile(files, "CollidingOneofCollidingOneof")
+		require.NotNil(t, colliding)
+		rendered := mustSource(t, *colliding)
+
+		fromBytesBody := extractFunctionBody(t, rendered, "func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:")
+		assert.NotContains(t, fromBytesBody, "Dictionary")
+		assert.NotContains(t, fromBytesBody, "ProtoCoreUtils.decode_varint(")
+		assert.NotContains(t, fromBytesBody, "_decode_varint(")
+		assert.Contains(t, fromBytesBody, "if not _decode_varint_2(data, offset):")
+		assert.Contains(t, fromBytesBody, "if not _decode_varint_2(entry_data, entry_offset):")
+		assert.Contains(t, fromBytesBody, "_decode_varint = _varint_value_2 != 0\n\t\t\t\toffset += _varint_size_2")
+		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_VALUE)\n\t\t\t\t_choice_storage = _varint_value_2\n\t\t\t\toffset += _varint_size_2")
+		assert.Contains(t, fromBytesBody, "_select_choice(ChoiceOneOf.VARINT_SIZE)\n\t\t\t\t_choice_storage = _varint_value_2\n\t\t\t\toffset += _varint_size_2")
+	})
+
+	t.Run("ProtoCoreUtils.decode_varint public static remains unchanged for external callers", func(t *testing.T) {
+		coreUtils := generator.GenerateProtoCoreUtilsRaw()
+		assert.Contains(t, coreUtils, "static func decode_varint(data: PackedByteArray, offset: int) -> Dictionary[String, int]:")
+	})
 }

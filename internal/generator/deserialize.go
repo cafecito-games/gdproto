@@ -17,8 +17,36 @@ func typedVar(name, typeHint, code string) gdast.VarDeclaration {
 	}
 }
 
-func varintResultVar(name, code string) gdast.VarDeclaration {
-	return typedVar(name, "Dictionary[String, int]", code)
+func protobufErrorExpression(code string) gdast.Expression {
+	return gdast.Attr(
+		gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "ProtobufError"),
+		code,
+	)
+}
+
+func (g *generator) decodeVarintName() string {
+	return g.baseClassNames.Resolve(baseClassDecodeVarintName)
+}
+
+func (g *generator) varintValueName() string {
+	return g.baseClassNames.Resolve(baseClassVarintValueName)
+}
+
+func (g *generator) varintSizeName() string {
+	return g.baseClassNames.Resolve(baseClassVarintSizeName)
+}
+
+func (g *generator) decodeVarintGuard(bufferName, offsetName, errorCode string) gdast.IfStatement {
+	return gdast.IfStatement{
+		Condition: gdast.Not(gdast.Call(
+			g.decodeVarintName(),
+			gdast.V(bufferName),
+			gdast.V(offsetName),
+		)),
+		Body: []gdast.Statement{
+			gdast.Ret(protobufErrorExpression(errorCode)),
+		},
+	}
 }
 
 // generateFromBytes builds the `from_bytes` method that deserializes a
@@ -37,22 +65,18 @@ func (g *generator) generateFromBytes(
 			ReturnType: "ProtoCoreUtils.ProtobufError",
 			Body: []gdast.Statement{
 				gdast.DocString{Text: "Deserialize message from bytes."},
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.NO_ERRORS"}),
+				gdast.Ret(protobufErrorExpression("NO_ERRORS")),
 			},
 		}
 	}
 
 	body := []gdast.Statement{
 		gdast.DocString{Text: "Deserialize message from bytes."},
-		gdast.VarDeclaration{
-			Name:         "offset",
-			TypeHint:     "int",
-			InitialValue: gdast.Lit(0),
-		},
+		gdast.Var("offset", "int", gdast.Lit(0)),
 		gdast.EmptyLine{},
 	}
 
-	whileBody := tagReadingStatements()
+	whileBody := g.tagReadingStatements()
 
 	totalCases := len(m.Fields) + len(m.Maps) + 1
 	for _, o := range m.Oneofs {
@@ -88,7 +112,7 @@ func (g *generator) generateFromBytes(
 		Pattern: "_",
 		Body: []gdast.Statement{
 			gdast.Comment{Text: "Skip unknown field"},
-			skipUnknownFieldMatch(),
+			g.skipUnknownFieldMatch(),
 		},
 	})
 
@@ -99,11 +123,11 @@ func (g *generator) generateFromBytes(
 
 	body = append(body,
 		gdast.WhileStatement{
-			Condition: gdast.Lt(gdast.V("offset"), gdast.RawExpression{Code: "data.size()"}),
+			Condition: gdast.Lt(gdast.V("offset"), gdast.Call(gdast.Attr(gdast.V("data"), "size"))),
 			Body:      whileBody,
 		},
 		gdast.EmptyLine{},
-		gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.NO_ERRORS"}),
+		gdast.Ret(protobufErrorExpression("NO_ERRORS")),
 	)
 
 	return gdast.Function{
@@ -116,40 +140,30 @@ func (g *generator) generateFromBytes(
 
 // tagReadingStatements emits the prelude inside the while-loop that reads a
 // single field tag and decodes it into `field_number` and `wire_type`.
-func tagReadingStatements() []gdast.Statement {
+func (g *generator) tagReadingStatements() []gdast.Statement {
 	return []gdast.Statement{
 		gdast.Comment{Text: "Read field tag"},
-		varintResultVar("tag_result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `tag_result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
-		},
-		gdast.VarDeclaration{
-			Name:         "tag",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: `tag_result["value"]`},
-		},
-		rawf(`offset += tag_result["size"]`),
+		g.decodeVarintGuard("data", "offset", "VARINT_NOT_FOUND"),
+		gdast.Var("tag", "int", gdast.V(g.varintValueName())),
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
 		gdast.EmptyLine{},
-		gdast.VarDeclaration{
-			Name:         "field_number",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: "ProtoCoreUtils.get_field_number(tag)"},
-		},
-		gdast.VarDeclaration{
-			Name:         "wire_type",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: "ProtoCoreUtils.get_wire_type(tag)"},
-		},
+		gdast.Var(
+			"field_number",
+			"int",
+			gdast.Call(gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "get_field_number"), gdast.V("tag")),
+		),
+		gdast.Var(
+			"wire_type",
+			"int",
+			gdast.Call(gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "get_wire_type"), gdast.V("tag")),
+		),
 		gdast.EmptyLine{},
 	}
 }
 
 // skipUnknownFieldMatch builds the nested match-on-wire-type block that
 // advances `offset` past an unknown field's payload.
-func skipUnknownFieldMatch() gdast.MatchStatement {
+func (g *generator) skipUnknownFieldMatch() gdast.MatchStatement {
 	return gdast.MatchStatement{
 		Expression: gdast.V("wire_type"),
 		Cases: []gdast.MatchCase{
@@ -157,44 +171,36 @@ func skipUnknownFieldMatch() gdast.MatchStatement {
 				Pattern: "0",
 				Comment: "Varint",
 				Body: []gdast.Statement{
-					varintResultVar("skip_result", "ProtoCoreUtils.decode_varint(data, offset)"),
-					gdast.IfStatement{
-						Condition: gdast.Eq(gdast.RawExpression{Code: `skip_result["size"]`}, gdast.Lit(-1)),
-						Body: []gdast.Statement{
-							gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-						},
-					},
-					rawf(`offset += skip_result["size"]`),
+					g.decodeVarintGuard("data", "offset", "VARINT_NOT_FOUND"),
+					gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
 				},
 			},
 			{
 				Pattern: "1",
 				Comment: "Fixed64",
-				Body:    []gdast.Statement{rawf("offset += 8")},
+				Body:    []gdast.Statement{gdast.Assign("offset", gdast.Lit(8), "+=")},
 			},
 			{
 				Pattern: "2",
 				Comment: "Length-delimited",
 				Body: []gdast.Statement{
-					varintResultVar("skip_length_result", "ProtoCoreUtils.decode_varint(data, offset)"),
-					gdast.IfStatement{
-						Condition: gdast.Eq(gdast.RawExpression{Code: `skip_length_result["size"]`}, gdast.Lit(-1)),
-						Body: []gdast.Statement{
-							gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND"}),
-						},
-					},
-					rawf(`offset += skip_length_result["size"] + skip_length_result["value"]`),
+					g.decodeVarintGuard("data", "offset", "LENGTH_DELIMITED_SIZE_NOT_FOUND"),
+					gdast.Assign(
+						"offset",
+						gdast.Add(gdast.V(g.varintSizeName()), gdast.V(g.varintValueName())),
+						"+=",
+					),
 				},
 			},
 			{
 				Pattern: "5",
 				Comment: "Fixed32",
-				Body:    []gdast.Statement{rawf("offset += 4")},
+				Body:    []gdast.Statement{gdast.Assign("offset", gdast.Lit(4), "+=")},
 			},
 			{
 				Pattern: "_",
 				Body: []gdast.Statement{
-					gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.UNDEFINED_STATE"}),
+					gdast.Ret(protobufErrorExpression("UNDEFINED_STATE")),
 				},
 			},
 		},
@@ -226,15 +232,15 @@ func (g *generator) singleFieldDeserialization(f *ast.Field, transition *oneofTr
 		fieldVar = transition.storageVar
 	}
 	if g.isEnumField(f) {
-		return enumVarintAssign(fieldVar, g.renderedFieldType(f), transition)
+		return g.enumVarintAssign(fieldVar, g.renderedFieldType(f), transition)
 	}
 	switch f.FieldType {
 	case "int32", "int64", "uint32", "uint64", "bool":
-		return varintAssign(fieldVar, f.FieldType == "bool", transition)
+		return g.varintAssign(fieldVar, f.FieldType == "bool", transition)
 	case "sint32":
-		return zigzagAssign(fieldVar, "ProtoCoreUtils.decode_zigzag32", transition)
+		return g.zigzagAssign(fieldVar, "decode_zigzag32", transition)
 	case "sint64":
-		return zigzagAssign(fieldVar, "ProtoCoreUtils.decode_zigzag64", transition)
+		return g.zigzagAssign(fieldVar, "decode_zigzag64", transition)
 	case "float":
 		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_float", 4, transition)
 	case "double":
@@ -248,13 +254,13 @@ func (g *generator) singleFieldDeserialization(f *ast.Field, transition *oneofTr
 	case "sfixed64":
 		return fixedAssign(fieldVar, "ProtoCoreUtils.decode_sfixed64", 8, transition)
 	case "string":
-		return stringAssign(fieldVar, transition)
+		return g.stringAssign(fieldVar, transition)
 	case "bytes":
-		return bytesAssign(fieldVar, transition)
+		return g.bytesAssign(fieldVar, transition)
 	default:
 		// Treated as a message type (also covers enum-typed nullable refs).
 		typeName := g.renderedFieldType(f)
-		return messageAssign(fieldVar, typeName, transition)
+		return g.messageAssign(fieldVar, typeName, transition)
 	}
 }
 
@@ -265,13 +271,13 @@ func (g *generator) repeatedFieldDeserialization(f *ast.Field) []gdast.Statement
 	fieldVar := g.fieldStorageVar(f)
 	switch f.FieldType {
 	case "string":
-		return repeatedStringAppend(fieldVar)
+		return g.repeatedStringAppend(fieldVar)
 	case "bytes":
-		return repeatedBytesAppend(fieldVar)
+		return g.repeatedBytesAppend(fieldVar)
 	default:
 		if _, ok := scalarTypeMap[f.FieldType]; ok {
 			// Numeric scalar - covers varint, zigzag, fixed widths.
-			return repeatedNumericPackedOrUnpacked(fieldVar, f.FieldType)
+			return g.repeatedNumericPackedOrUnpacked(fieldVar, f.FieldType)
 		}
 		if f.IsEnum {
 			// Repeated enum is wire-compatible with repeated int32, so it
@@ -280,78 +286,71 @@ func (g *generator) repeatedFieldDeserialization(f *ast.Field) []gdast.Statement
 			// EnumName.new() / from_bytes(), which Godot rejects. The append
 			// is wrapped with `as <EnumType>` so Array[EnumType] is satisfied
 			// without an INT_AS_ENUM_WITHOUT_CAST warning.
-			return repeatedEnumPackedOrUnpacked(fieldVar, g.renderedFieldType(f))
+			return g.repeatedEnumPackedOrUnpacked(fieldVar, g.renderedFieldType(f))
 		}
 		typeName := g.renderedFieldType(f)
-		return repeatedMessageAppend(fieldVar, typeName)
+		return g.repeatedMessageAppend(fieldVar, typeName)
 	}
 }
 
 // enumVarintAssign decodes a varint into fieldVar, casting the integer value
 // to the field's enum type so Godot's INT_AS_ENUM_WITHOUT_CAST warning stays
 // silent.
-func enumVarintAssign(fieldVar, enumType string, transition *oneofTransition) []gdast.Statement {
+func (g *generator) enumVarintAssign(fieldVar, enumType string, transition *oneofTransition) []gdast.Statement {
 	statements := []gdast.Statement{
-		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
-		},
+		g.decodeVarintGuard("data", "offset", "VARINT_NOT_FOUND"),
 	}
 	if transition != nil {
 		statements = append(statements, transition.statement())
 	}
 	statements = append(statements,
-		rawf(`%s = result["value"] as %s`, fieldVar, enumType),
-		rawf(`offset += result["size"]`),
+		gdast.Assign(fieldVar, gdast.TypeCast{
+			Value:    gdast.V(g.varintValueName()),
+			TypeName: enumType,
+		}),
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
 	)
 	return statements
 }
 
 // varintAssign decodes a varint into fieldVar. When asBool, the assignment
 // converts the integer to a bool via `!= 0`.
-func varintAssign(fieldVar string, asBool bool, transition *oneofTransition) []gdast.Statement {
-	stmts := []gdast.Statement{
-		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
-		},
+func (g *generator) varintAssign(fieldVar string, asBool bool, transition *oneofTransition) []gdast.Statement {
+	statements := []gdast.Statement{
+		g.decodeVarintGuard("data", "offset", "VARINT_NOT_FOUND"),
 	}
 	if transition != nil {
-		stmts = append(stmts, transition.statement())
+		statements = append(statements, transition.statement())
 	}
+	var valueExpression gdast.Expression = gdast.V(g.varintValueName())
 	if asBool {
-		stmts = append(stmts, rawf(`%s = result["value"] != 0`, fieldVar))
-	} else {
-		stmts = append(stmts, rawf(`%s = result["value"]`, fieldVar))
+		valueExpression = gdast.Ne(valueExpression, gdast.Lit(0))
 	}
-	stmts = append(stmts, rawf(`offset += result["size"]`))
-	return stmts
+	statements = append(statements,
+		gdast.Assign(fieldVar, valueExpression),
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
+	)
+	return statements
 }
 
 // zigzagAssign decodes a varint then applies a zig-zag transform to recover
 // the signed value before assigning into fieldVar.
-func zigzagAssign(fieldVar, decodeFunc string, transition *oneofTransition) []gdast.Statement {
+func (g *generator) zigzagAssign(fieldVar, decodeMethod string, transition *oneofTransition) []gdast.Statement {
 	statements := []gdast.Statement{
-		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
-		},
+		g.decodeVarintGuard("data", "offset", "VARINT_NOT_FOUND"),
 	}
 	if transition != nil {
 		statements = append(statements, transition.statement())
 	}
 	statements = append(statements,
-		rawf(`%s = %s(result["value"])`, fieldVar, decodeFunc),
-		rawf(`offset += result["size"]`),
+		gdast.Assign(
+			fieldVar,
+			gdast.Call(
+				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
+				gdast.V(g.varintValueName()),
+			),
+		),
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
 	)
 	return statements
 }
@@ -361,9 +360,12 @@ func zigzagAssign(fieldVar, decodeFunc string, transition *oneofTransition) []gd
 func fixedAssign(fieldVar, decodeFunc string, width int, transition *oneofTransition) []gdast.Statement {
 	statements := []gdast.Statement{
 		gdast.IfStatement{
-			Condition: gdast.RawExpression{Code: fmt.Sprintf("offset + %d > data.size()", width)},
+			Condition: gdast.Gt(
+				gdast.Add(gdast.V("offset"), gdast.Lit(width)),
+				gdast.Call(gdast.Attr(gdast.V("data"), "size")),
+			),
 			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE"}),
+				gdast.Ret(protobufErrorExpression("PARSE_INCOMPLETE")),
 			},
 		},
 	}
@@ -372,104 +374,121 @@ func fixedAssign(fieldVar, decodeFunc string, width int, transition *oneofTransi
 	}
 	statements = append(statements,
 		rawf("%s = %s(data, offset)", fieldVar, decodeFunc),
-		rawf("offset += %d", width),
+		gdast.Assign("offset", gdast.Lit(width), "+="),
 	)
 	return statements
 }
 
 // stringAssign decodes a length-prefixed UTF-8 string into fieldVar.
-func stringAssign(fieldVar string, transition *oneofTransition) []gdast.Statement {
-	stmts := lengthPrefixDecode()
+func (g *generator) stringAssign(fieldVar string, transition *oneofTransition) []gdast.Statement {
+	statements := g.lengthPrefixDecode()
 	if transition != nil {
-		stmts = append(stmts, transition.statement())
+		statements = append(statements, transition.statement())
 	}
-	stmts = append(stmts,
-		rawf("%s = ProtoCoreUtils.decode_string(data, offset, length)", fieldVar),
-		rawf("offset += length"),
+	statements = append(statements,
+		gdast.Assign(
+			fieldVar,
+			gdast.Call(
+				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_string"),
+				gdast.V("data"),
+				gdast.V("offset"),
+				gdast.V("length"),
+			),
+		),
+		gdast.Assign("offset", gdast.V("length"), "+="),
 	)
-	return stmts
+	return statements
 }
 
 // bytesAssign decodes a length-prefixed raw byte slice into fieldVar.
-func bytesAssign(fieldVar string, transition *oneofTransition) []gdast.Statement {
-	stmts := lengthPrefixDecode()
+func (g *generator) bytesAssign(fieldVar string, transition *oneofTransition) []gdast.Statement {
+	statements := g.lengthPrefixDecode()
 	if transition != nil {
-		stmts = append(stmts, transition.statement())
+		statements = append(statements, transition.statement())
 	}
-	stmts = append(stmts,
-		rawf("%s = data.slice(offset, offset + length)", fieldVar),
-		rawf("offset += length"),
+	statements = append(statements,
+		gdast.Assign(
+			fieldVar,
+			gdast.Call(
+				gdast.Attr(gdast.V("data"), "slice"),
+				gdast.V("offset"),
+				gdast.Add(gdast.V("offset"), gdast.V("length")),
+			),
+		),
+		gdast.Assign("offset", gdast.V("length"), "+="),
 	)
-	return stmts
+	return statements
 }
 
 // messageAssign decodes a length-prefixed embedded message (or enum-typed
 // reference) into fieldVar by constructing a new instance and recursing into
 // its from_bytes; failures propagate the inner error code.
-func messageAssign(fieldVar, typeName string, transition *oneofTransition) []gdast.Statement {
-	stmts := lengthPrefixDecode()
+func (g *generator) messageAssign(fieldVar, typeName string, transition *oneofTransition) []gdast.Statement {
+	statements := g.lengthPrefixDecode()
+	sliceExpression := gdast.Call(
+		gdast.Attr(gdast.V("data"), "slice"),
+		gdast.V("offset"),
+		gdast.Add(gdast.V("offset"), gdast.V("length")),
+	)
 	if transition != nil {
 		localName := transition.fromBytesMessageLocal
-		stmts = append(stmts,
-			gdast.VarDeclaration{
-				Name:         "msg_data",
-				TypeHint:     "PackedByteArray",
-				InitialValue: gdast.RawExpression{Code: "data.slice(offset, offset + length)"},
-			},
-			typedVar(localName, typeName, fmt.Sprintf("%s.new()", typeName)),
-			typedVar("msg_result", "ProtoCoreUtils.ProtobufError", fmt.Sprintf("%s.from_bytes(msg_data)", localName)),
+		statements = append(statements,
+			gdast.Var("msg_data", "PackedByteArray", sliceExpression),
+			gdast.Var(localName, typeName, gdast.Call(gdast.Attr(gdast.V(typeName), "new"))),
+			gdast.Var(
+				"msg_result",
+				"ProtoCoreUtils.ProtobufError",
+				gdast.Call(gdast.Attr(gdast.V(localName), "from_bytes"), gdast.V("msg_data")),
+			),
 			gdast.IfStatement{
-				Condition: gdast.Ne(gdast.V("msg_result"), gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.NO_ERRORS"}),
+				Condition: gdast.Ne(gdast.V("msg_result"), protobufErrorExpression("NO_ERRORS")),
 				Body: []gdast.Statement{
 					gdast.Ret(gdast.V("msg_result")),
 				},
 			},
 			transition.statement(),
 			gdast.Assign(fieldVar, gdast.V(localName)),
-			rawf("offset += length"),
+			gdast.Assign("offset", gdast.V("length"), "+="),
 		)
-		return stmts
+		return statements
 	}
-	stmts = append(stmts,
-		gdast.VarDeclaration{
-			Name:         "msg_data",
-			TypeHint:     "PackedByteArray",
-			InitialValue: gdast.RawExpression{Code: "data.slice(offset, offset + length)"},
-		},
-		rawf("%s = %s.new()", fieldVar, typeName),
-		typedVar("msg_result", "ProtoCoreUtils.ProtobufError", fmt.Sprintf("%s.from_bytes(msg_data)", fieldVar)),
+	statements = append(statements,
+		gdast.Var("msg_data", "PackedByteArray", sliceExpression),
+		gdast.Assign(fieldVar, gdast.Call(gdast.Attr(gdast.V(typeName), "new"))),
+		gdast.Var(
+			"msg_result",
+			"ProtoCoreUtils.ProtobufError",
+			gdast.Call(gdast.Attr(gdast.V(fieldVar), "from_bytes"), gdast.V("msg_data")),
+		),
 		gdast.IfStatement{
-			Condition: gdast.Ne(gdast.V("msg_result"), gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.NO_ERRORS"}),
+			Condition: gdast.Ne(gdast.V("msg_result"), protobufErrorExpression("NO_ERRORS")),
 			Body: []gdast.Statement{
 				gdast.Ret(gdast.V("msg_result")),
 			},
 		},
-		rawf("offset += length"),
+		gdast.Assign("offset", gdast.V("length"), "+="),
 	)
-	return stmts
+	return statements
 }
 
 // lengthPrefixDecode emits the standard preamble that decodes a varint length
 // prefix and validates it against the remaining buffer size.
-func lengthPrefixDecode() []gdast.Statement {
+func (g *generator) lengthPrefixDecode() []gdast.Statement {
+	return g.bufferLengthPrefixDecode("data", "offset", "length")
+}
+
+func (g *generator) bufferLengthPrefixDecode(bufferName, offsetName, lengthVariableName string) []gdast.Statement {
 	return []gdast.Statement{
-		varintResultVar("length_result", "ProtoCoreUtils.decode_varint(data, offset)"),
+		g.decodeVarintGuard(bufferName, offsetName, "LENGTH_DELIMITED_SIZE_NOT_FOUND"),
+		gdast.Assign(offsetName, gdast.V(g.varintSizeName()), "+="),
+		gdast.Var(lengthVariableName, "int", gdast.V(g.varintValueName())),
 		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `length_result["size"]`}, gdast.Lit(-1)),
+			Condition: gdast.Gt(
+				gdast.Add(gdast.V(offsetName), gdast.V(lengthVariableName)),
+				gdast.Call(gdast.Attr(gdast.V(bufferName), "size")),
+			),
 			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND"}),
-			},
-		},
-		rawf(`offset += length_result["size"]`),
-		gdast.VarDeclaration{
-			Name:         "length",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: `length_result["value"]`},
-		},
-		gdast.IfStatement{
-			Condition: gdast.RawExpression{Code: "offset + length > data.size()"},
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH"}),
+				gdast.Ret(protobufErrorExpression("LENGTH_DELIMITED_SIZE_MISMATCH")),
 			},
 		},
 	}
@@ -478,103 +497,124 @@ func lengthPrefixDecode() []gdast.Statement {
 // repeatedStringAppend appends a single decoded string to a repeated field's
 // backing array. Strings are always length-delimited so there is no packed
 // form to consider.
-func repeatedStringAppend(fieldVar string) []gdast.Statement {
-	stmts := lengthPrefixDecode()
-	stmts = append(stmts,
-		rawf("%s.append(ProtoCoreUtils.decode_string(data, offset, length))", fieldVar),
-		rawf("offset += length"),
+func (g *generator) repeatedStringAppend(fieldVar string) []gdast.Statement {
+	statements := g.lengthPrefixDecode()
+	statements = append(statements,
+		gdast.ExpressionStatement{
+			Expression: gdast.Call(
+				gdast.Attr(gdast.V(fieldVar), "append"),
+				gdast.Call(
+					gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_string"),
+					gdast.V("data"),
+					gdast.V("offset"),
+					gdast.V("length"),
+				),
+			),
+		},
+		gdast.Assign("offset", gdast.V("length"), "+="),
 	)
-	return stmts
+	return statements
 }
 
 // repeatedBytesAppend appends a single decoded byte slice to a repeated
 // field's backing array.
-func repeatedBytesAppend(fieldVar string) []gdast.Statement {
-	stmts := lengthPrefixDecode()
-	stmts = append(stmts,
-		rawf("%s.append(data.slice(offset, offset + length))", fieldVar),
-		rawf("offset += length"),
+func (g *generator) repeatedBytesAppend(fieldVar string) []gdast.Statement {
+	statements := g.lengthPrefixDecode()
+	statements = append(statements,
+		gdast.ExpressionStatement{
+			Expression: gdast.Call(
+				gdast.Attr(gdast.V(fieldVar), "append"),
+				gdast.Call(
+					gdast.Attr(gdast.V("data"), "slice"),
+					gdast.V("offset"),
+					gdast.Add(gdast.V("offset"), gdast.V("length")),
+				),
+			),
+		},
+		gdast.Assign("offset", gdast.V("length"), "+="),
 	)
-	return stmts
+	return statements
 }
 
 // repeatedMessageAppend decodes one embedded message and appends it to the
 // repeated field's backing array, propagating decode errors from the nested
 // message verbatim.
-func repeatedMessageAppend(fieldVar, typeName string) []gdast.Statement {
-	stmts := lengthPrefixDecode()
-	stmts = append(stmts,
-		gdast.VarDeclaration{
-			Name:         "msg_data",
-			TypeHint:     "PackedByteArray",
-			InitialValue: gdast.RawExpression{Code: "data.slice(offset, offset + length)"},
-		},
-		typedVar("msg_item", typeName, fmt.Sprintf("%s.new()", typeName)),
-		typedVar("msg_result", "ProtoCoreUtils.ProtobufError", "msg_item.from_bytes(msg_data)"),
+func (g *generator) repeatedMessageAppend(fieldVar, typeName string) []gdast.Statement {
+	statements := g.lengthPrefixDecode()
+	statements = append(statements,
+		gdast.Var(
+			"msg_data",
+			"PackedByteArray",
+			gdast.Call(
+				gdast.Attr(gdast.V("data"), "slice"),
+				gdast.V("offset"),
+				gdast.Add(gdast.V("offset"), gdast.V("length")),
+			),
+		),
+		gdast.Var("msg_item", typeName, gdast.Call(gdast.Attr(gdast.V(typeName), "new"))),
+		gdast.Var(
+			"msg_result",
+			"ProtoCoreUtils.ProtobufError",
+			gdast.Call(gdast.Attr(gdast.V("msg_item"), "from_bytes"), gdast.V("msg_data")),
+		),
 		gdast.IfStatement{
-			Condition: gdast.Ne(gdast.V("msg_result"), gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.NO_ERRORS"}),
+			Condition: gdast.Ne(gdast.V("msg_result"), protobufErrorExpression("NO_ERRORS")),
 			Body: []gdast.Statement{
 				gdast.Ret(gdast.V("msg_result")),
 			},
 		},
-		rawf("%s.append(msg_item)", fieldVar),
-		rawf("offset += length"),
+		gdast.ExpressionStatement{
+			Expression: gdast.Call(gdast.Attr(gdast.V(fieldVar), "append"), gdast.V("msg_item")),
+		},
+		gdast.Assign("offset", gdast.V("length"), "+="),
 	)
-	return stmts
+	return statements
 }
 
-// repeatedEnumPackedOrUnpacked decodes a repeated enum field using the same
-// packed-or-unpacked varint shape as repeated int32, but casts each appended
-// value to the field's enum type so Array[EnumType] does not trigger the
-// INT_AS_ENUM_WITHOUT_CAST warning.
-func repeatedEnumPackedOrUnpacked(fieldVar, enumType string) []gdast.Statement {
-	element := enumVarintAppend(fieldVar, enumType)
+func (g *generator) packedOrUnpackedRepeatedDecode(packedElement, unpackedElement []gdast.Statement) []gdast.Statement {
 	packedBody := []gdast.Statement{
-		varintResultVar("length_result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `length_result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND"}),
-			},
-		},
-		rawf(`offset += length_result["size"]`),
-		gdast.VarDeclaration{
-			Name:         "length",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: `length_result["value"]`},
-		},
-		gdast.VarDeclaration{
-			Name:         "end_offset",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: "offset + length"},
-		},
+		g.decodeVarintGuard("data", "offset", "LENGTH_DELIMITED_SIZE_NOT_FOUND"),
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
+		gdast.Var("length", "int", gdast.V(g.varintValueName())),
+		gdast.Var("end_offset", "int", gdast.Add(gdast.V("offset"), gdast.V("length"))),
 		gdast.WhileStatement{
 			Condition: gdast.Lt(gdast.V("offset"), gdast.V("end_offset")),
-			Body:      element,
+			Body:      packedElement,
 		},
 	}
 	return []gdast.Statement{
 		gdast.IfStatement{
 			Condition: gdast.Eq(gdast.V("wire_type"), gdast.Lit(2)),
 			Body:      packedBody,
-			ElseBody:  element,
+			ElseBody:  unpackedElement,
 		},
 	}
 }
 
+// repeatedEnumPackedOrUnpacked decodes a repeated enum field using the same
+// packed-or-unpacked varint shape as repeated int32, but casts each appended
+// value to the field's enum type so Array[EnumType] does not trigger the
+// INT_AS_ENUM_WITHOUT_CAST warning.
+func (g *generator) repeatedEnumPackedOrUnpacked(fieldVar, enumType string) []gdast.Statement {
+	element := g.enumVarintAppend(fieldVar, enumType)
+	return g.packedOrUnpackedRepeatedDecode(element, element)
+}
+
 // enumVarintAppend decodes a single varint and appends it to fieldVar cast to
 // the enum type.
-func enumVarintAppend(fieldVar, enumType string) []gdast.Statement {
+func (g *generator) enumVarintAppend(fieldVar, enumType string) []gdast.Statement {
 	return []gdast.Statement{
-		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
+		g.decodeVarintGuard("data", "offset", "VARINT_NOT_FOUND"),
+		gdast.ExpressionStatement{
+			Expression: gdast.Call(
+				gdast.Attr(gdast.V(fieldVar), "append"),
+				gdast.TypeCast{
+					Value:    gdast.V(g.varintValueName()),
+					TypeName: enumType,
+				},
+			),
 		},
-		rawf(`%s.append(result["value"] as %s)`, fieldVar, enumType),
-		rawf(`offset += result["size"]`),
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
 	}
 }
 
@@ -582,53 +622,25 @@ func enumVarintAppend(fieldVar, enumType string) []gdast.Statement {
 // branching on the wire type at runtime: a length-delimited tag means a
 // packed payload (a nested while-loop drains it), and any other wire type
 // means a single unpacked value matching the element type.
-func repeatedNumericPackedOrUnpacked(fieldVar, protoType string) []gdast.Statement {
-	packedBody := []gdast.Statement{
-		varintResultVar("length_result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `length_result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND"}),
-			},
-		},
-		rawf(`offset += length_result["size"]`),
-		gdast.VarDeclaration{
-			Name:         "length",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: `length_result["value"]`},
-		},
-		gdast.VarDeclaration{
-			Name:         "end_offset",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: "offset + length"},
-		},
-		gdast.WhileStatement{
-			Condition: gdast.Lt(gdast.V("offset"), gdast.V("end_offset")),
-			Body:      packedElementDecode(fieldVar, protoType),
-		},
-	}
-	unpackedBody := singleNumericAppend(fieldVar, protoType)
-	return []gdast.Statement{
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.V("wire_type"), gdast.Lit(2)),
-			Body:      packedBody,
-			ElseBody:  unpackedBody,
-		},
-	}
+func (g *generator) repeatedNumericPackedOrUnpacked(fieldVar, protoType string) []gdast.Statement {
+	return g.packedOrUnpackedRepeatedDecode(
+		g.packedElementDecode(fieldVar, protoType),
+		g.singleNumericAppend(fieldVar, protoType),
+	)
 }
 
 // packedElementDecode emits the body of the inner while-loop that drains a
 // packed numeric repeated field, appending each element to fieldVar.
-func packedElementDecode(fieldVar, protoType string) []gdast.Statement {
+func (g *generator) packedElementDecode(fieldVar, protoType string) []gdast.Statement {
 	switch protoType {
 	case "int32", "int64", "uint32", "uint64":
-		return varintAppend(fieldVar, false)
+		return g.varintAppend(fieldVar, false)
 	case "bool":
-		return varintAppend(fieldVar, true)
+		return g.varintAppend(fieldVar, true)
 	case "sint32":
-		return zigzagAppend(fieldVar, "ProtoCoreUtils.decode_zigzag32")
+		return g.zigzagAppend(fieldVar, "decode_zigzag32")
 	case "sint64":
-		return zigzagAppend(fieldVar, "ProtoCoreUtils.decode_zigzag64")
+		return g.zigzagAppend(fieldVar, "decode_zigzag64")
 	case "float":
 		return fixedAppend(fieldVar, "ProtoCoreUtils.decode_float", 4)
 	case "double":
@@ -647,44 +659,41 @@ func packedElementDecode(fieldVar, protoType string) []gdast.Statement {
 
 // singleNumericAppend decodes one numeric value of the given protoType and
 // appends it to fieldVar; used for the unpacked branch of a repeated field.
-func singleNumericAppend(fieldVar, protoType string) []gdast.Statement {
-	return packedElementDecode(fieldVar, protoType)
+func (g *generator) singleNumericAppend(fieldVar, protoType string) []gdast.Statement {
+	return g.packedElementDecode(fieldVar, protoType)
 }
 
 // varintAppend decodes a single varint and appends it to fieldVar. When
 // asBool, the value is converted with `!= 0`.
-func varintAppend(fieldVar string, asBool bool) []gdast.Statement {
-	stmts := []gdast.Statement{
-		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
-		},
-	}
+func (g *generator) varintAppend(fieldVar string, asBool bool) []gdast.Statement {
+	var valueExpression gdast.Expression = gdast.V(g.varintValueName())
 	if asBool {
-		stmts = append(stmts, rawf(`%s.append(result["value"] != 0)`, fieldVar))
-	} else {
-		stmts = append(stmts, rawf(`%s.append(result["value"])`, fieldVar))
+		valueExpression = gdast.Ne(valueExpression, gdast.Lit(0))
 	}
-	stmts = append(stmts, rawf(`offset += result["size"]`))
-	return stmts
+	return []gdast.Statement{
+		g.decodeVarintGuard("data", "offset", "VARINT_NOT_FOUND"),
+		gdast.ExpressionStatement{
+			Expression: gdast.Call(gdast.Attr(gdast.V(fieldVar), "append"), valueExpression),
+		},
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
+	}
 }
 
 // zigzagAppend decodes a varint, applies the zig-zag transform, and appends
 // the result to fieldVar.
-func zigzagAppend(fieldVar, decodeFunc string) []gdast.Statement {
+func (g *generator) zigzagAppend(fieldVar, decodeMethod string) []gdast.Statement {
 	return []gdast.Statement{
-		varintResultVar("result", "ProtoCoreUtils.decode_varint(data, offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
+		g.decodeVarintGuard("data", "offset", "VARINT_NOT_FOUND"),
+		gdast.ExpressionStatement{
+			Expression: gdast.Call(
+				gdast.Attr(gdast.V(fieldVar), "append"),
+				gdast.Call(
+					gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
+					gdast.V(g.varintValueName()),
+				),
+			),
 		},
-		rawf(`%s.append(%s(result["value"]))`, fieldVar, decodeFunc),
-		rawf(`offset += result["size"]`),
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
 	}
 }
 
@@ -692,13 +701,16 @@ func zigzagAppend(fieldVar, decodeFunc string) []gdast.Statement {
 func fixedAppend(fieldVar, decodeFunc string, width int) []gdast.Statement {
 	return []gdast.Statement{
 		gdast.IfStatement{
-			Condition: gdast.RawExpression{Code: fmt.Sprintf("offset + %d > data.size()", width)},
+			Condition: gdast.Gt(
+				gdast.Add(gdast.V("offset"), gdast.Lit(width)),
+				gdast.Call(gdast.Attr(gdast.V("data"), "size")),
+			),
 			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE"}),
+				gdast.Ret(protobufErrorExpression("PARSE_INCOMPLETE")),
 			},
 		},
 		rawf("%s.append(%s(data, offset))", fieldVar, decodeFunc),
-		rawf("offset += %d", width),
+		gdast.Assign("offset", gdast.Lit(width), "+="),
 	}
 }
 
@@ -706,56 +718,49 @@ func fixedAppend(fieldVar, decodeFunc string, width int) []gdast.Statement {
 // the length-prefixed entry, then iterates the entry's tag stream, decoding
 // each `1: key` / `2: value` pair before storing it into the map field.
 func (g *generator) mapFieldDeserialization(mf *ast.MapField) []gdast.Statement {
-	stmts := lengthPrefixDecode()
-	stmts = append(stmts,
+	statements := g.lengthPrefixDecode()
+	statements = append(statements,
 		gdast.EmptyLine{},
-		gdast.VarDeclaration{
-			Name:         "entry_data",
-			TypeHint:     "PackedByteArray",
-			InitialValue: gdast.RawExpression{Code: "data.slice(offset, offset + length)"},
-		},
-		gdast.VarDeclaration{
-			Name:         "entry_offset",
-			TypeHint:     "int",
-			InitialValue: gdast.Lit(0),
-		},
+		gdast.Var(
+			"entry_data",
+			"PackedByteArray",
+			gdast.Call(
+				gdast.Attr(gdast.V("data"), "slice"),
+				gdast.V("offset"),
+				gdast.Add(gdast.V("offset"), gdast.V("length")),
+			),
+		),
+		gdast.Var("entry_offset", "int", gdast.Lit(0)),
 		gdast.EmptyLine{},
 		typedVar("map_key", gdscriptScalarType(mf.KeyType), mapDefault(mf.KeyType, false)),
 		g.mapValueDecl(mf),
 		gdast.EmptyLine{},
 		gdast.WhileStatement{
-			Condition: gdast.Lt(gdast.V("entry_offset"), gdast.RawExpression{Code: "entry_data.size()"}),
+			Condition: gdast.Lt(gdast.V("entry_offset"), gdast.Call(gdast.Attr(gdast.V("entry_data"), "size"))),
 			Body:      g.mapEntryLoopBody(mf),
 		},
 		gdast.EmptyLine{},
-		rawf("%s[map_key] = map_value", g.mapStorageVar(mf)),
-		rawf("offset += length"),
+		gdast.Assign(
+			gdast.Subscript{Object: gdast.V(g.mapStorageVar(mf)), Key: gdast.V("map_key")},
+			gdast.V("map_value"),
+		),
+		gdast.Assign("offset", gdast.V("length"), "+="),
 	)
-	return stmts
+	return statements
 }
 
 // mapEntryLoopBody emits the inner while-loop body that reads one entry tag
 // from `entry_data` and dispatches to either the key or value decoder.
 func (g *generator) mapEntryLoopBody(mf *ast.MapField) []gdast.Statement {
 	return []gdast.Statement{
-		varintResultVar("entry_tag_result", "ProtoCoreUtils.decode_varint(entry_data, entry_offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `entry_tag_result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
-		},
-		gdast.VarDeclaration{
-			Name:         "entry_tag",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: `entry_tag_result["value"]`},
-		},
-		rawf(`entry_offset += entry_tag_result["size"]`),
-		gdast.VarDeclaration{
-			Name:         "entry_field_number",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: "ProtoCoreUtils.get_field_number(entry_tag)"},
-		},
+		g.decodeVarintGuard("entry_data", "entry_offset", "VARINT_NOT_FOUND"),
+		gdast.Var("entry_tag", "int", gdast.V(g.varintValueName())),
+		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
+		gdast.Var(
+			"entry_field_number",
+			"int",
+			gdast.Call(gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "get_field_number"), gdast.V("entry_tag")),
+		),
 		gdast.EmptyLine{},
 		gdast.MatchStatement{
 			Expression: gdast.V("entry_field_number"),
@@ -764,14 +769,14 @@ func (g *generator) mapEntryLoopBody(mf *ast.MapField) []gdast.Statement {
 					Pattern: "1",
 					Body: append(
 						[]gdast.Statement{gdast.Comment{Text: "Entry key"}},
-						mapEntryDecode("map_key", mf.KeyType, false, gdscriptScalarType(mf.KeyType))...,
+						g.mapEntryDecode("map_key", mf.KeyType, false, gdscriptScalarType(mf.KeyType))...,
 					),
 				},
 				{
 					Pattern: "2",
 					Body: append(
 						[]gdast.Statement{gdast.Comment{Text: "Entry value"}},
-						mapEntryDecode("map_value", mf.ValueType, mf.ValueIsEnum, g.gRenderedMapType(mf))...,
+						g.mapEntryDecode("map_value", mf.ValueType, mf.ValueIsEnum, g.gRenderedMapType(mf))...,
 					),
 				},
 			},
@@ -781,27 +786,24 @@ func (g *generator) mapEntryLoopBody(mf *ast.MapField) []gdast.Statement {
 
 // mapEntryDecode produces the inline decode for a single map-entry field,
 // reading from `entry_data`/`entry_offset` and assigning into target.
-func mapEntryDecode(target, protoType string, isEnum bool, renderedType string) []gdast.Statement {
+func (g *generator) mapEntryDecode(target, protoType string, isEnum bool, renderedType string) []gdast.Statement {
 	if isEnum {
 		return []gdast.Statement{
-			varintResultVar("result", "ProtoCoreUtils.decode_varint(entry_data, entry_offset)"),
-			gdast.IfStatement{
-				Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-				Body: []gdast.Statement{
-					gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-				},
-			},
-			rawf(`%s = result["value"] as %s`, target, renderedType),
-			rawf(`entry_offset += result["size"]`),
+			g.decodeVarintGuard("entry_data", "entry_offset", "VARINT_NOT_FOUND"),
+			gdast.Assign(target, gdast.TypeCast{
+				Value:    gdast.V(g.varintValueName()),
+				TypeName: renderedType,
+			}),
+			gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
 		}
 	}
 	switch protoType {
 	case "int32", "int64", "uint32", "uint64", "bool":
-		return mapVarintAssign(target, protoType == "bool")
+		return g.mapVarintAssign(target, protoType == "bool")
 	case "sint32":
-		return mapZigzagAssign(target, "ProtoCoreUtils.decode_zigzag32")
+		return g.mapZigzagAssign(target, "decode_zigzag32")
 	case "sint64":
-		return mapZigzagAssign(target, "ProtoCoreUtils.decode_zigzag64")
+		return g.mapZigzagAssign(target, "decode_zigzag64")
 	case "float":
 		return mapFixedAssign(target, "ProtoCoreUtils.decode_float", 4)
 	case "double":
@@ -815,47 +817,40 @@ func mapEntryDecode(target, protoType string, isEnum bool, renderedType string) 
 	case "sfixed64":
 		return mapFixedAssign(target, "ProtoCoreUtils.decode_sfixed64", 8)
 	case "string":
-		return mapStringAssign(target)
+		return g.mapStringAssign(target)
 	case "bytes":
-		return mapBytesAssign(target)
+		return g.mapBytesAssign(target)
 	default:
 		// Map values may be messages.
-		return mapMessageAssign(target, renderedType)
+		return g.mapMessageAssign(target, renderedType)
 	}
 }
 
 // mapVarintAssign decodes a varint from the entry buffer into target.
-func mapVarintAssign(target string, asBool bool) []gdast.Statement {
-	stmts := []gdast.Statement{
-		varintResultVar("result", "ProtoCoreUtils.decode_varint(entry_data, entry_offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
-		},
-	}
+func (g *generator) mapVarintAssign(target string, asBool bool) []gdast.Statement {
+	var valueExpression gdast.Expression = gdast.V(g.varintValueName())
 	if asBool {
-		stmts = append(stmts, rawf(`%s = result["value"] != 0`, target))
-	} else {
-		stmts = append(stmts, rawf(`%s = result["value"]`, target))
+		valueExpression = gdast.Ne(valueExpression, gdast.Lit(0))
 	}
-	stmts = append(stmts, rawf(`entry_offset += result["size"]`))
-	return stmts
+	return []gdast.Statement{
+		g.decodeVarintGuard("entry_data", "entry_offset", "VARINT_NOT_FOUND"),
+		gdast.Assign(target, valueExpression),
+		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
+	}
 }
 
 // mapZigzagAssign decodes a zig-zag varint from the entry buffer into target.
-func mapZigzagAssign(target, decodeFunc string) []gdast.Statement {
+func (g *generator) mapZigzagAssign(target, decodeMethod string) []gdast.Statement {
 	return []gdast.Statement{
-		varintResultVar("result", "ProtoCoreUtils.decode_varint(entry_data, entry_offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND"}),
-			},
-		},
-		rawf(`%s = %s(result["value"])`, target, decodeFunc),
-		rawf(`entry_offset += result["size"]`),
+		g.decodeVarintGuard("entry_data", "entry_offset", "VARINT_NOT_FOUND"),
+		gdast.Assign(
+			target,
+			gdast.Call(
+				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
+				gdast.V(g.varintValueName()),
+			),
+		),
+		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
 	}
 }
 
@@ -864,111 +859,86 @@ func mapZigzagAssign(target, decodeFunc string) []gdast.Statement {
 func mapFixedAssign(target, decodeFunc string, width int) []gdast.Statement {
 	return []gdast.Statement{
 		gdast.IfStatement{
-			Condition: gdast.RawExpression{Code: fmt.Sprintf("entry_offset + %d > entry_data.size()", width)},
+			Condition: gdast.Gt(
+				gdast.Add(gdast.V("entry_offset"), gdast.Lit(width)),
+				gdast.Call(gdast.Attr(gdast.V("entry_data"), "size")),
+			),
 			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE"}),
+				gdast.Ret(protobufErrorExpression("PARSE_INCOMPLETE")),
 			},
 		},
 		rawf("%s = %s(entry_data, entry_offset)", target, decodeFunc),
-		rawf("entry_offset += %d", width),
+		gdast.Assign("entry_offset", gdast.Lit(width), "+="),
 	}
 }
 
 // mapStringAssign decodes a length-prefixed string from the entry buffer into
 // target.
-func mapStringAssign(target string) []gdast.Statement {
-	return []gdast.Statement{
-		varintResultVar("len_result", "ProtoCoreUtils.decode_varint(entry_data, entry_offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `len_result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND"}),
-			},
-		},
-		rawf(`entry_offset += len_result["size"]`),
-		gdast.VarDeclaration{
-			Name:         "str_len",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: `len_result["value"]`},
-		},
-		gdast.IfStatement{
-			Condition: gdast.RawExpression{Code: "entry_offset + str_len > entry_data.size()"},
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH"}),
-			},
-		},
-		rawf("%s = ProtoCoreUtils.decode_string(entry_data, entry_offset, str_len)", target),
-		rawf("entry_offset += str_len"),
-	}
+func (g *generator) mapStringAssign(target string) []gdast.Statement {
+	statements := g.bufferLengthPrefixDecode("entry_data", "entry_offset", "str_len")
+	statements = append(statements,
+		gdast.Assign(
+			target,
+			gdast.Call(
+				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_string"),
+				gdast.V("entry_data"),
+				gdast.V("entry_offset"),
+				gdast.V("str_len"),
+			),
+		),
+		gdast.Assign("entry_offset", gdast.V("str_len"), "+="),
+	)
+	return statements
 }
 
 // mapBytesAssign decodes a length-prefixed byte slice from the entry buffer
 // into target.
-func mapBytesAssign(target string) []gdast.Statement {
-	return []gdast.Statement{
-		varintResultVar("len_result", "ProtoCoreUtils.decode_varint(entry_data, entry_offset)"),
-		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `len_result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND"}),
-			},
-		},
-		rawf(`entry_offset += len_result["size"]`),
-		gdast.VarDeclaration{
-			Name:         "byte_len",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: `len_result["value"]`},
-		},
-		gdast.IfStatement{
-			Condition: gdast.RawExpression{Code: "entry_offset + byte_len > entry_data.size()"},
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH"}),
-			},
-		},
-		rawf("%s = entry_data.slice(entry_offset, entry_offset + byte_len)", target),
-		rawf("entry_offset += byte_len"),
-	}
+func (g *generator) mapBytesAssign(target string) []gdast.Statement {
+	statements := g.bufferLengthPrefixDecode("entry_data", "entry_offset", "byte_len")
+	statements = append(statements,
+		gdast.Assign(
+			target,
+			gdast.Call(
+				gdast.Attr(gdast.V("entry_data"), "slice"),
+				gdast.V("entry_offset"),
+				gdast.Add(gdast.V("entry_offset"), gdast.V("byte_len")),
+			),
+		),
+		gdast.Assign("entry_offset", gdast.V("byte_len"), "+="),
+	)
+	return statements
 }
 
 // mapMessageAssign decodes a length-prefixed embedded message from the entry
 // buffer into target by constructing a new instance of the value's type and
 // calling from_bytes; nested errors are propagated.
-func mapMessageAssign(target, typeName string) []gdast.Statement {
-	return []gdast.Statement{
-		varintResultVar("len_result", "ProtoCoreUtils.decode_varint(entry_data, entry_offset)"),
+func (g *generator) mapMessageAssign(target, typeName string) []gdast.Statement {
+	statements := g.bufferLengthPrefixDecode("entry_data", "entry_offset", "msg_len")
+	statements = append(statements,
+		gdast.Var(
+			"entry_msg_data",
+			"PackedByteArray",
+			gdast.Call(
+				gdast.Attr(gdast.V("entry_data"), "slice"),
+				gdast.V("entry_offset"),
+				gdast.Add(gdast.V("entry_offset"), gdast.V("msg_len")),
+			),
+		),
+		gdast.Assign(target, gdast.Call(gdast.Attr(gdast.V(typeName), "new"))),
+		gdast.Var(
+			"entry_msg_result",
+			"ProtoCoreUtils.ProtobufError",
+			gdast.Call(gdast.Attr(gdast.V(target), "from_bytes"), gdast.V("entry_msg_data")),
+		),
 		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.RawExpression{Code: `len_result["size"]`}, gdast.Lit(-1)),
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND"}),
-			},
-		},
-		rawf(`entry_offset += len_result["size"]`),
-		gdast.VarDeclaration{
-			Name:         "msg_len",
-			TypeHint:     "int",
-			InitialValue: gdast.RawExpression{Code: `len_result["value"]`},
-		},
-		gdast.IfStatement{
-			Condition: gdast.RawExpression{Code: "entry_offset + msg_len > entry_data.size()"},
-			Body: []gdast.Statement{
-				gdast.Ret(gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH"}),
-			},
-		},
-		gdast.VarDeclaration{
-			Name:         "entry_msg_data",
-			TypeHint:     "PackedByteArray",
-			InitialValue: gdast.RawExpression{Code: "entry_data.slice(entry_offset, entry_offset + msg_len)"},
-		},
-		rawf("%s = %s.new()", target, typeName),
-		typedVar("entry_msg_result", "ProtoCoreUtils.ProtobufError", fmt.Sprintf("%s.from_bytes(entry_msg_data)", target)),
-		gdast.IfStatement{
-			Condition: gdast.Ne(gdast.V("entry_msg_result"), gdast.RawExpression{Code: "ProtoCoreUtils.ProtobufError.NO_ERRORS"}),
+			Condition: gdast.Ne(gdast.V("entry_msg_result"), protobufErrorExpression("NO_ERRORS")),
 			Body: []gdast.Statement{
 				gdast.Ret(gdast.V("entry_msg_result")),
 			},
 		},
-		rawf("entry_offset += msg_len"),
-	}
+		gdast.Assign("entry_offset", gdast.V("msg_len"), "+="),
+	)
+	return statements
 }
 
 // mapValueDecl declares the running `map_value` for the entry-loop. Scalar

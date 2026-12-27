@@ -6,6 +6,16 @@ func Lit(value any) Literal {
 	return Literal{Value: value}
 }
 
+// Hex creates a HexLiteral node formatted in lowercase hexadecimal (`0x...`).
+func Hex(value uint64) HexLiteral {
+	return HexLiteral{Value: value}
+}
+
+// Paren wraps expression in explicit parentheses.
+func Paren(expression Expression) Parenthesized {
+	return Parenthesized{Expression: expression}
+}
+
 // V creates a Variable reference by name.
 func V(name string) Variable {
 	return Variable{Name: name}
