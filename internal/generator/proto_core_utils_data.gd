@@ -72,16 +72,36 @@ static func _resize_bytes(result: PackedByteArray, size: int) -> void:
 
 
 # Encode/decode varint (variable-length integer)
+static func append_varint(result: PackedByteArray, value: int) -> void:
+	"""Append integer encoded as varint to result."""
+	if value >= 0:
+		if value <= 0x7f:
+			if result.append(value):
+				push_error("PackedByteArray append failed")
+			return
+		if value <= 0x3fff:
+			var offset: int = result.size()
+			if result.resize(offset + 2) != OK:
+				push_error("PackedByteArray resize failed")
+				return
+			result[offset] = value & 0x7f | 0x80
+			result[offset + 1] = value >> 7
+			return
+	# Negative values are encoded as 10-byte unsigned varints.
+	var unsigned_value: int = value
+	while unsigned_value > 0x7f or unsigned_value < 0:
+		if result.append(unsigned_value & 0x7f | 0x80):
+			push_error("PackedByteArray append failed")
+			return
+		unsigned_value = unsigned_value >> 7 & 0x01ffffffffffffff
+	if result.append(unsigned_value & 0x7f):
+		push_error("PackedByteArray append failed")
+
+
 static func encode_varint(value: int) -> PackedByteArray:
 	"""Encode integer as varint."""
 	var result: PackedByteArray = PackedByteArray()
-	# Use unsigned right shift for proper varint encoding
-	# Negative values will be encoded as large unsigned values (10 bytes)
-	var unsigned_value: int = value
-	while unsigned_value > 0x7f or unsigned_value < 0:
-		_append_byte(result, unsigned_value & 0x7f | 0x80)
-		unsigned_value = unsigned_value >> 7 & 0x01ffffffffffffff  # Unsigned right shift
-	_append_byte(result, unsigned_value & 0x7f)
+	append_varint(result, value)
 	return result
 
 
@@ -91,21 +111,240 @@ static func decode_varint(data: PackedByteArray, offset: int) -> Dictionary[Stri
 	Returns:
 	Dictionary with 'value' and 'size' keys
 	"""
-	var result: int = 0
-	var shift: int = 0
-	var size: int = 0
+	var limit: int = data.size()
+	if offset >= limit:
+		return { "value": 0, "size": -1 }
+	var first_byte: int = data[offset]
+	if first_byte < 0x80:
+		return { "value": first_byte, "size": 1 }
 
-	while offset + size < data.size():
-		var byte: int = data[offset + size]
+	var result: int = first_byte & 0x7f
+	var shift: int = 7
+	var cursor: int = offset + 1
+
+	while cursor < limit:
+		var byte: int = data[cursor]
 		result |= (byte & 0x7f) << shift
-		size += 1
-		if byte & 0x80 == 0:
-			return { "value": result, "size": size }
+		cursor += 1
+		if byte < 0x80:
+			return { "value": result, "size": cursor - offset }
 		shift += 7
 		if shift > 63:
 			break
 
 	return { "value": 0, "size": -1 }
+
+
+# In-place tagged field encoders
+static func append_varint_field(result: PackedByteArray, tag: int, value: int) -> void:
+	"""Append varint field tag and varint value to result."""
+	if tag <= 0x7f and value >= 0:
+		if value <= 0x7f:
+			var offset: int = result.size()
+			if result.resize(offset + 2) != OK:
+				push_error("PackedByteArray resize failed")
+				return
+			result[offset] = tag
+			result[offset + 1] = value
+			return
+		if value <= 0x3fff:
+			var offset: int = result.size()
+			if result.resize(offset + 3) != OK:
+				push_error("PackedByteArray resize failed")
+				return
+			result[offset] = tag
+			result[offset + 1] = value & 0x7f | 0x80
+			result[offset + 2] = value >> 7
+			return
+	append_varint(result, tag)
+	append_varint(result, value)
+
+
+static func append_bool_field(result: PackedByteArray, tag: int, value: bool) -> void:
+	"""Append varint field tag and boolean value to result."""
+	var encoded: int = 1 if value else 0
+	if tag <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 2) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result[offset + 1] = encoded
+		return
+	append_varint(result, tag)
+	if result.append(encoded):
+		push_error("PackedByteArray append failed")
+
+
+static func append_sint32_field(result: PackedByteArray, tag: int, value: int) -> void:
+	"""Append varint field tag and zigzag-encoded sint32 value to result."""
+	append_varint_field(result, tag, (value << 1 & 0xffffffff ^ value >> 31) & 0xffffffff)
+
+
+static func append_sint64_field(result: PackedByteArray, tag: int, value: int) -> void:
+	"""Append varint field tag and zigzag-encoded sint64 value to result."""
+	append_varint_field(result, tag, value << 1 ^ value >> 63)
+
+
+static func append_fixed32_field(result: PackedByteArray, tag: int, value: int) -> void:
+	"""Append varint field tag and 32-bit unsigned fixed integer to result."""
+	if tag <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 5) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result.encode_u32(offset + 1, value)
+		return
+	append_varint(result, tag)
+	var value_offset: int = result.size()
+	if result.resize(value_offset + 4) != OK:
+		push_error("PackedByteArray resize failed")
+		return
+	result.encode_u32(value_offset, value)
+
+
+static func append_sfixed32_field(result: PackedByteArray, tag: int, value: int) -> void:
+	"""Append varint field tag and 32-bit signed fixed integer to result."""
+	if tag <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 5) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result.encode_s32(offset + 1, value)
+		return
+	append_varint(result, tag)
+	var value_offset: int = result.size()
+	if result.resize(value_offset + 4) != OK:
+		push_error("PackedByteArray resize failed")
+		return
+	result.encode_s32(value_offset, value)
+
+
+static func append_fixed64_field(result: PackedByteArray, tag: int, value: int) -> void:
+	"""Append varint field tag and 64-bit unsigned fixed integer to result."""
+	if tag <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 9) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result.encode_u64(offset + 1, value)
+		return
+	append_varint(result, tag)
+	var value_offset: int = result.size()
+	if result.resize(value_offset + 8) != OK:
+		push_error("PackedByteArray resize failed")
+		return
+	result.encode_u64(value_offset, value)
+
+
+static func append_sfixed64_field(result: PackedByteArray, tag: int, value: int) -> void:
+	"""Append varint field tag and 64-bit signed fixed integer to result."""
+	if tag <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 9) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result.encode_s64(offset + 1, value)
+		return
+	append_varint(result, tag)
+	var value_offset: int = result.size()
+	if result.resize(value_offset + 8) != OK:
+		push_error("PackedByteArray resize failed")
+		return
+	result.encode_s64(value_offset, value)
+
+
+static func append_float_field(result: PackedByteArray, tag: int, value: float) -> void:
+	"""Append varint field tag and 32-bit float to result."""
+	if tag <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 5) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result.encode_float(offset + 1, value)
+		return
+	append_varint(result, tag)
+	var value_offset: int = result.size()
+	if result.resize(value_offset + 4) != OK:
+		push_error("PackedByteArray resize failed")
+		return
+	result.encode_float(value_offset, value)
+
+
+static func append_double_field(result: PackedByteArray, tag: int, value: float) -> void:
+	"""Append varint field tag and 64-bit double to result."""
+	if tag <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 9) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result.encode_double(offset + 1, value)
+		return
+	append_varint(result, tag)
+	var value_offset: int = result.size()
+	if result.resize(value_offset + 8) != OK:
+		push_error("PackedByteArray resize failed")
+		return
+	result.encode_double(value_offset, value)
+
+
+static func append_bytes_field(result: PackedByteArray, tag: int, value: PackedByteArray) -> void:
+	"""Append varint field tag and length-delimited byte slice to result."""
+	var length: int = value.size()
+	if tag <= 0x7f and length <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 2) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result[offset + 1] = length
+		result.append_array(value)
+		return
+	append_varint(result, tag)
+	append_varint(result, length)
+	result.append_array(value)
+
+
+static func append_string_field(result: PackedByteArray, tag: int, value: String) -> void:
+	"""Append varint field tag and length-delimited UTF-8 string to result."""
+	append_bytes_field(result, tag, value.to_utf8_buffer())
+
+
+static func begin_length_delimited(result: PackedByteArray, tag: int) -> int:
+	"""Write tag and reserve a 1-byte length slot, returning its offset."""
+	if tag <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 2) != OK:
+			push_error("PackedByteArray resize failed")
+			return offset
+		result[offset] = tag
+		return offset + 1
+	append_varint(result, tag)
+	var length_offset: int = result.size()
+	if result.resize(length_offset + 1) != OK:
+		push_error("PackedByteArray resize failed")
+		return length_offset
+	return length_offset
+
+
+static func end_length_delimited(result: PackedByteArray, length_offset: int) -> void:
+	"""Fill in the length prefix reserved by begin_length_delimited."""
+	var payload_length: int = result.size() - length_offset - 1
+	if payload_length <= 0x7f:
+		result[length_offset] = payload_length
+		return
+	var payload_copy: PackedByteArray = result.slice(length_offset + 1, result.size())
+	if result.resize(length_offset) != OK:
+		push_error("PackedByteArray resize failed")
+		return
+	append_varint(result, payload_length)
+	result.append_array(payload_copy)
 
 
 # Encode/decode zigzag (for sint32/sint64)
@@ -122,20 +361,13 @@ static func encode_zigzag64(value: int) -> int:
 
 static func decode_zigzag32(value: int) -> int:
 	"""Decode zigzag-encoded int32."""
-	# Use conditional approach to avoid sign extension issues
-	if value & 0x01:
-		return ~(value >> 1)
-	return value >> 1
+	return value >> 1 ^ -(value & 0x01)
 
 
 static func decode_zigzag64(value: int) -> int:
 	"""Decode zigzag-encoded int64."""
-	# Need unsigned right shift for 64-bit values
-	# Simulate unsigned right shift by masking after shift
-	var shifted: int = value >> 1 & 0x7fffffffffffffff
-	if value & 0x01:
-		return ~shifted
-	return shifted
+	# Simulate unsigned 64-bit right shift by masking bit 63 after shifting.
+	return value >> 1 & 0x7fffffffffffffff ^ -(value & 0x01)
 
 
 # Encode/decode fixed-size integers
@@ -226,6 +458,8 @@ static func encode_string(value: String) -> PackedByteArray:
 
 static func decode_string(data: PackedByteArray, offset: int, length: int) -> String:
 	"""Decode UTF-8 string."""
+	if length == 0:
+		return ""
 	var slice: PackedByteArray = data.slice(offset, offset + length)
 	return slice.get_string_from_utf8()
 

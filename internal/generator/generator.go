@@ -106,6 +106,26 @@ func newGenerator(
 	resolver *NameResolver,
 	entries []FileEntry,
 ) *generator {
+	return newGeneratorWithIndex(
+		file,
+		sourceName,
+		prefix,
+		options,
+		baseClassNames,
+		resolver,
+		newDeclarationIndex(entries),
+	)
+}
+
+func newGeneratorWithIndex(
+	file *ast.ProtoFile,
+	sourceName string,
+	prefix string,
+	options Options,
+	baseClassNames BaseClassNames,
+	resolver *NameResolver,
+	declarations *declarationIndex,
+) *generator {
 	return &generator{
 		file:                  file,
 		sourceName:            sourceName,
@@ -113,7 +133,7 @@ func newGenerator(
 		options:               options,
 		baseClassNames:        baseClassNames,
 		resolver:              resolver,
-		declarations:          newDeclarationIndex(entries),
+		declarations:          declarations,
 		fieldResolutions:      map[*ast.Field]typeResolution{},
 		mapValueResolutions:   map[*ast.MapField]typeResolution{},
 		fieldStorageNames:     map[*ast.Field]string{},

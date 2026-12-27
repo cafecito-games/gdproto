@@ -3,18 +3,44 @@ package generator
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/cafecito-games/gdproto/internal/ast"
 )
 
-var (
-	classPrefixOptionKey = "(gdproto.class_prefix)"
-	prefixPattern        = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
-	nonAlnumSplit        = regexp.MustCompile(`[^A-Za-z0-9]+`)
+const (
+	classPrefixOptionKey    = "(gdproto.class_prefix)"
+	prefixPatternExpression = "^[A-Z][A-Za-z0-9]*$"
 )
+
+func isASCIIUpper(character byte) bool {
+	return character >= 'A' && character <= 'Z'
+}
+
+func isASCIILower(character byte) bool {
+	return character >= 'a' && character <= 'z'
+}
+
+func isASCIIDigit(character byte) bool {
+	return character >= '0' && character <= '9'
+}
+
+func isASCIIAlphaNumeric(character byte) bool {
+	return isASCIIUpper(character) || isASCIILower(character) || isASCIIDigit(character)
+}
+
+func isValidClassPrefix(value string) bool {
+	if value == "" || !isASCIIUpper(value[0]) {
+		return false
+	}
+	for index := 1; index < len(value); index++ {
+		if !isASCIIAlphaNumeric(value[index]) {
+			return false
+		}
+	}
+	return true
+}
 
 // ResolvePrefix returns the GDScript class_name prefix for the given proto
 // file. The (gdproto.class_prefix) option wins; otherwise the full proto path
@@ -30,32 +56,37 @@ func ResolvePrefix(file *ast.ProtoFile, filename string) (string, error) {
 			return "", fmt.Errorf("%soption %s must be a string, got %T",
 				optionPositionPrefix(file, classPrefixOptionKey), classPrefixOptionKey, raw)
 		}
-		if !prefixPattern.MatchString(s) {
+		if !isValidClassPrefix(s) {
 			return "", fmt.Errorf("%soption %s value %q is not a valid GDScript identifier (must match %s)",
-				optionPositionPrefix(file, classPrefixOptionKey), classPrefixOptionKey, s, prefixPattern.String())
+				optionPositionPrefix(file, classPrefixOptionKey), classPrefixOptionKey, s, prefixPatternExpression)
 		}
 		return s, nil
 	}
-	stem := strings.TrimSuffix(filename, ".proto")
-	// Normalize separators so Windows paths split consistently.
-	stem = filepath.ToSlash(stem)
-	var b strings.Builder
-	for _, segment := range strings.Split(stem, "/") {
-		if segment == "" {
+	stem := filepath.ToSlash(strings.TrimSuffix(filename, ".proto"))
+	var builder strings.Builder
+	builder.Grow(len(stem))
+	atPieceStart := true
+	for index := 0; index < len(stem); index++ {
+		character := stem[index]
+		if !isASCIIAlphaNumeric(character) {
+			atPieceStart = true
 			continue
 		}
-		for _, p := range nonAlnumSplit.Split(segment, -1) {
-			if p == "" {
-				continue
+		if atPieceStart {
+			if isASCIILower(character) {
+				character -= 'a' - 'A'
 			}
-			b.WriteString(strings.ToUpper(p[:1]))
-			if len(p) > 1 {
-				b.WriteString(strings.ToLower(p[1:]))
-			}
+			builder.WriteByte(character)
+			atPieceStart = false
+			continue
 		}
+		if isASCIIUpper(character) {
+			character += 'a' - 'A'
+		}
+		builder.WriteByte(character)
 	}
-	out := b.String()
-	if !prefixPattern.MatchString(out) {
+	out := builder.String()
+	if !isValidClassPrefix(out) {
 		return "", fmt.Errorf("cannot derive class_name prefix from filename %q", filename)
 	}
 	return out, nil

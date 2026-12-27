@@ -97,8 +97,9 @@ func run(in io.Reader, out io.Writer) error {
 	}
 
 	emittedFrom := map[string]string{}
-	var emittedFiles []*pluginpb.CodeGeneratorResponse_File
+	var pendingFiles []generator.GeneratedFile
 	requestedFiles := make([]*ast.ProtoFile, 0, len(request.GetFileToGenerate()))
+	var schema *generator.Schema
 
 	for _, name := range request.GetFileToGenerate() {
 		index, ok := fileIndex[name]
@@ -121,18 +122,16 @@ func run(in io.Reader, out io.Writer) error {
 			return writeResponse(out, response)
 		}
 
-		imports := make([]generator.FileEntry, 0, len(files)-1)
-		for otherIndex, otherFile := range files {
-			if otherIndex == index {
-				continue
+		if schema == nil {
+			schema, err = generator.NewSchema(allEntries)
+			if err != nil {
+				message := fmt.Sprintf("generate %s: %v", name, err)
+				response.Error = &message
+				return writeResponse(out, response)
 			}
-			imports = append(imports, generator.FileEntry{
-				File:     otherFile,
-				Filename: request.GetProtoFile()[otherIndex].GetName(),
-			})
 		}
 
-		generated, err := generator.GenerateWithOptions(file, name, imports, options)
+		generated, err := schema.GenerateFile(index, options)
 		if err != nil {
 			message := fmt.Sprintf("generate %s: %v", name, err)
 			response.Error = &message
@@ -148,33 +147,33 @@ func run(in io.Reader, out io.Writer) error {
 				response.Error = &message
 				return writeResponse(out, response)
 			}
-			source, err := gf.Source()
-			if err != nil {
-				message := err.Error()
-				response.Error = &message
-				return writeResponse(out, response)
-			}
 			emittedFrom[gf.Filename] = name
-			emittedFiles = append(emittedFiles, fileEntries(gf.Filename, source)...)
+			pendingFiles = append(pendingFiles, gf)
 		}
 	}
 
 	if generator.HasMessages(requestedFiles...) {
-		baseClasses, err := generator.GenerateRuntimeBaseClasses(allEntries)
-		if err != nil {
-			message := err.Error()
-			response.Error = &message
-			return writeResponse(out, response)
-		}
-		for _, baseClass := range baseClasses {
-			source, err := baseClass.Source()
+		if schema == nil {
+			schema, err = generator.NewSchema(allEntries)
 			if err != nil {
 				message := err.Error()
 				response.Error = &message
 				return writeResponse(out, response)
 			}
-			emittedFiles = append(emittedFiles, fileEntries(baseClass.Filename, source)...)
 		}
+		pendingFiles = append(pendingFiles, schema.GenerateRuntimeBaseClasses()...)
+	}
+
+	renderedSources, err := generator.RenderSources(pendingFiles)
+	if err != nil {
+		message := err.Error()
+		response.Error = &message
+		return writeResponse(out, response)
+	}
+
+	emittedFiles := make([]*pluginpb.CodeGeneratorResponse_File, 0, len(pendingFiles)*2+2)
+	for i, gf := range pendingFiles {
+		emittedFiles = append(emittedFiles, fileEntries(gf.Filename, renderedSources[i])...)
 	}
 
 	if len(emittedFiles) > 0 {

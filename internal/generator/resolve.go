@@ -42,9 +42,8 @@ type declaration struct {
 	// searching for an enum by name, which cannot distinguish same-named
 	// declarations in different scopes.
 	enum *ast.Enum
-	// declaredLocally is true when the declaration comes from the file being
-	// generated rather than from one of its imports.
-	declaredLocally bool
+	// file is the AST of the proto file that declared this message or enum.
+	file *ast.ProtoFile
 }
 
 // declarationIndex maps package-qualified proto names to the declarations they
@@ -58,30 +57,32 @@ type declaration struct {
 // so that a scope walk stops there instead of running on to a same-named outer
 // declaration, and it needs each declaration's kind.
 type declarationIndex struct {
-	byFullName map[string]declaration
+	byFullName           map[string]declaration
+	hasDuplicateFullName bool
 }
 
 // newDeclarationIndex indexes every message and enum, nested at any depth,
-// declared by the given file entries. The first entry is treated as the file
-// being generated; where two entries declare the same proto name — which valid
-// protobuf cannot do — the earlier entry wins, so a local declaration is never
-// displaced by an import.
+// declared by the given file entries. Where two entries declare the same proto
+// name — which valid protobuf cannot do — the earlier entry wins, so a local
+// declaration is never displaced by an import.
 func newDeclarationIndex(entries []FileEntry) *declarationIndex {
-	index := &declarationIndex{byFullName: map[string]declaration{}}
-	for i, entry := range entries {
-		local := i == 0
+	index := &declarationIndex{byFullName: make(map[string]declaration, len(entries)*4)}
+	for _, entry := range entries {
+		if entry.File == nil {
+			continue
+		}
 		scope := packageScope(entry.File.Package)
 		for _, e := range entry.File.Enums {
 			index.add(declaration{
-				kind:            declarationEnum,
-				fullName:        scope + e.Name,
-				name:            e.Name,
-				enum:            e,
-				declaredLocally: local,
+				kind:     declarationEnum,
+				fullName: scope + e.Name,
+				name:     e.Name,
+				enum:     e,
+				file:     entry.File,
 			})
 		}
 		for _, m := range entry.File.Messages {
-			index.addMessage(m, scope+m.Name, "", local)
+			index.addMessage(m, scope+m.Name, "", entry.File)
 		}
 	}
 	return index
@@ -89,32 +90,33 @@ func newDeclarationIndex(entries []FileEntry) *declarationIndex {
 
 // addMessage records the message at fullName together with its nested enums
 // and messages, recursing to arbitrary depth.
-func (index *declarationIndex) addMessage(m *ast.Message, fullName, parentName string, local bool) {
+func (index *declarationIndex) addMessage(m *ast.Message, fullName, parentName string, file *ast.ProtoFile) {
 	index.add(declaration{
-		kind:            declarationMessage,
-		fullName:        fullName,
-		name:            m.Name,
-		parentName:      parentName,
-		message:         m,
-		declaredLocally: local,
+		kind:       declarationMessage,
+		fullName:   fullName,
+		name:       m.Name,
+		parentName: parentName,
+		message:    m,
+		file:       file,
 	})
 	for _, e := range m.NestedEnums {
 		index.add(declaration{
-			kind:            declarationEnum,
-			fullName:        fullName + "." + e.Name,
-			name:            e.Name,
-			parentName:      fullName,
-			enum:            e,
-			declaredLocally: local,
+			kind:       declarationEnum,
+			fullName:   fullName + "." + e.Name,
+			name:       e.Name,
+			parentName: fullName,
+			enum:       e,
+			file:       file,
 		})
 	}
 	for _, nested := range m.NestedMessages {
-		index.addMessage(nested, fullName+"."+nested.Name, fullName, local)
+		index.addMessage(nested, fullName+"."+nested.Name, fullName, file)
 	}
 }
 
 func (index *declarationIndex) add(d declaration) {
 	if _, exists := index.byFullName[d.fullName]; exists {
+		index.hasDuplicateFullName = true
 		return
 	}
 	index.byFullName[d.fullName] = d
@@ -254,7 +256,7 @@ func (g *generator) renderDeclaration(d declaration, scope string) (string, bool
 		if wrapper, inner, ok := g.resolver.LookupEnum(d.fullName); ok {
 			return wrapper + "." + inner, true
 		}
-		if d.declaredLocally && d.parentName == packageScope(g.file.Package)+scope {
+		if d.file == g.file && d.parentName == packageScope(g.file.Package)+scope {
 			return d.name, true
 		}
 		class, ok := g.resolver.Lookup(d.parentName)

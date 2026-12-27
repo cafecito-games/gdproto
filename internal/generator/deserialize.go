@@ -12,11 +12,8 @@ var fixedFromBytesRangeLocals = []string{
 	"byte_len",
 	"data",
 	"end_offset",
-	"entry_field_number",
 	"entry_msg_result",
 	"entry_offset",
-	"entry_tag",
-	"field_number",
 	"length",
 	"map_key",
 	"map_value",
@@ -26,7 +23,6 @@ var fixedFromBytesRangeLocals = []string{
 	"offset",
 	"str_len",
 	"tag",
-	"wire_type",
 }
 
 type fromBytesRangeLocals struct {
@@ -207,7 +203,7 @@ func (g *generator) generateFromBytesRange(
 	})
 
 	whileBody = append(whileBody, gdast.MatchStatement{
-		Expression: gdast.V("field_number"),
+		Expression: gdast.BinaryOp{Left: gdast.V("tag"), Op: ">>", Right: gdast.Lit(3)},
 		Cases:      cases,
 	})
 
@@ -233,24 +229,13 @@ func (g *generator) generateFromBytesRange(
 }
 
 // tagReadingStatements emits the prelude inside the while-loop that reads a
-// single field tag and decodes it into `field_number` and `wire_type`.
+// single field tag into `tag` and advances `offset`.
 func (g *generator) tagReadingStatements(endParam string) []gdast.Statement {
 	return []gdast.Statement{
 		gdast.Comment{Text: "Read field tag"},
 		g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
 		gdast.Var("tag", "int", gdast.V(g.varintValueName())),
 		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-		gdast.EmptyLine{},
-		gdast.Var(
-			"field_number",
-			"int",
-			gdast.Call(gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "get_field_number"), gdast.V("tag")),
-		),
-		gdast.Var(
-			"wire_type",
-			"int",
-			gdast.Call(gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "get_wire_type"), gdast.V("tag")),
-		),
 		gdast.EmptyLine{},
 	}
 }
@@ -260,7 +245,7 @@ func (g *generator) tagReadingStatements(endParam string) []gdast.Statement {
 // `end` boundary.
 func (g *generator) skipUnknownFieldMatch(endParam string) gdast.MatchStatement {
 	return gdast.MatchStatement{
-		Expression: gdast.V("wire_type"),
+		Expression: gdast.BinaryOp{Left: gdast.V("tag"), Op: "&", Right: gdast.Hex(0x7)},
 		Cases: []gdast.MatchCase{
 			{
 				Pattern: "0",
@@ -359,21 +344,21 @@ func (g *generator) singleFieldDeserialization(
 	case "int32", "int64", "uint32", "uint64", "bool":
 		return g.varintAssign(fieldVar, f.FieldType == "bool", transition, endParam)
 	case "sint32":
-		return g.zigzagAssign(fieldVar, "decode_zigzag32", transition, endParam)
+		return g.zigzag32Assign(fieldVar, transition, endParam)
 	case "sint64":
-		return g.zigzagAssign(fieldVar, "decode_zigzag64", transition, endParam)
+		return g.zigzag64Assign(fieldVar, transition, endParam)
 	case "float":
 		return fixedAssign(fieldVar, "decode_float", 4, transition, endParam)
 	case "double":
 		return fixedAssign(fieldVar, "decode_double", 8, transition, endParam)
 	case "fixed32":
-		return fixedAssign(fieldVar, "decode_fixed32", 4, transition, endParam)
+		return fixedAssign(fieldVar, "decode_u32", 4, transition, endParam)
 	case "sfixed32":
-		return fixedAssign(fieldVar, "decode_sfixed32", 4, transition, endParam)
+		return fixedAssign(fieldVar, "decode_s32", 4, transition, endParam)
 	case "fixed64":
-		return fixedAssign(fieldVar, "decode_fixed64", 8, transition, endParam)
+		return fixedAssign(fieldVar, "decode_u64", 8, transition, endParam)
 	case "sfixed64":
-		return fixedAssign(fieldVar, "decode_sfixed64", 8, transition, endParam)
+		return fixedAssign(fieldVar, "decode_s64", 8, transition, endParam)
 	case "string":
 		return g.stringAssign(fieldVar, transition, endParam)
 	case "bytes":
@@ -462,10 +447,49 @@ func (g *generator) varintAssign(
 	return statements
 }
 
-// zigzagAssign decodes a varint then applies a zig-zag transform to recover
-// the signed value before assigning into fieldVar.
-func (g *generator) zigzagAssign(
-	fieldVar, decodeMethod string,
+func zigzag32DecodeExpression(varintVariableName string) gdast.Expression {
+	return gdast.BinaryOp{
+		Left: gdast.Paren(gdast.BinaryOp{
+			Left:  gdast.V(varintVariableName),
+			Op:    ">>",
+			Right: gdast.Lit(1),
+		}),
+		Op: "^",
+		Right: gdast.UnaryOp{
+			Op: "-",
+			Operand: gdast.Paren(gdast.BinaryOp{
+				Left:  gdast.V(varintVariableName),
+				Op:    "&",
+				Right: gdast.Hex(0x01),
+			}),
+		},
+	}
+}
+
+// zigzag32Assign decodes a varint then applies the inline 32-bit zig-zag
+// transform to recover the signed value before assigning into fieldVar.
+func (g *generator) zigzag32Assign(
+	fieldVar string,
+	transition *oneofTransition,
+	endParam string,
+) []gdast.Statement {
+	statements := []gdast.Statement{
+		g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
+	}
+	if transition != nil {
+		statements = append(statements, transition.statement())
+	}
+	statements = append(statements,
+		gdast.Assign(fieldVar, zigzag32DecodeExpression(g.varintValueName())),
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
+	)
+	return statements
+}
+
+// zigzag64Assign decodes a varint then applies the 64-bit zig-zag transform to
+// recover the signed value before assigning into fieldVar.
+func (g *generator) zigzag64Assign(
+	fieldVar string,
 	transition *oneofTransition,
 	endParam string,
 ) []gdast.Statement {
@@ -479,7 +503,7 @@ func (g *generator) zigzagAssign(
 		gdast.Assign(
 			fieldVar,
 			gdast.Call(
-				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
+				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_zigzag64"),
 				gdast.V(g.varintValueName()),
 			),
 		),
@@ -488,10 +512,10 @@ func (g *generator) zigzagAssign(
 	return statements
 }
 
-// fixedAssign decodes a fixed-width (4 or 8 byte) value into fieldVar after
-// bounds-checking against the range end.
+// fixedAssign decodes a fixed-width (4 or 8 byte) value directly from `data`
+// into fieldVar after bounds-checking against the range end.
 func fixedAssign(
-	fieldVar, decodeMethod string,
+	fieldVar, builtinMethod string,
 	width int,
 	transition *oneofTransition,
 	endParam string,
@@ -513,11 +537,7 @@ func fixedAssign(
 	statements = append(statements,
 		gdast.Assign(
 			fieldVar,
-			gdast.Call(
-				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
-				gdast.V("data"),
-				gdast.V("offset"),
-			),
+			gdast.Call(gdast.Attr(gdast.V("data"), builtinMethod), gdast.V("offset")),
 		),
 		gdast.Assign("offset", gdast.Lit(width), "+="),
 	)
@@ -763,9 +783,12 @@ func (g *generator) packedOrUnpackedRepeatedDecode(
 	}
 	return []gdast.Statement{
 		gdast.IfStatement{
-			Condition: gdast.Eq(gdast.V("wire_type"), gdast.Lit(2)),
-			Body:      packedBody,
-			ElseBody:  unpackedElement,
+			Condition: gdast.Eq(
+				gdast.Paren(gdast.BinaryOp{Left: gdast.V("tag"), Op: "&", Right: gdast.Hex(0x7)}),
+				gdast.Lit(2),
+			),
+			Body:     packedBody,
+			ElseBody: unpackedElement,
 		},
 	}
 }
@@ -824,21 +847,21 @@ func (g *generator) packedElementDecode(fieldVar, protoType, limitName string) [
 	case "bool":
 		return g.varintAppend(fieldVar, true, limitName)
 	case "sint32":
-		return g.zigzagAppend(fieldVar, "decode_zigzag32", limitName)
+		return g.zigzag32Append(fieldVar, limitName)
 	case "sint64":
-		return g.zigzagAppend(fieldVar, "decode_zigzag64", limitName)
+		return g.zigzag64Append(fieldVar, limitName)
 	case "float":
 		return fixedAppend(fieldVar, "decode_float", 4, limitName)
 	case "double":
 		return fixedAppend(fieldVar, "decode_double", 8, limitName)
 	case "fixed32":
-		return fixedAppend(fieldVar, "decode_fixed32", 4, limitName)
+		return fixedAppend(fieldVar, "decode_u32", 4, limitName)
 	case "sfixed32":
-		return fixedAppend(fieldVar, "decode_sfixed32", 4, limitName)
+		return fixedAppend(fieldVar, "decode_s32", 4, limitName)
 	case "fixed64":
-		return fixedAppend(fieldVar, "decode_fixed64", 8, limitName)
+		return fixedAppend(fieldVar, "decode_u64", 8, limitName)
 	case "sfixed64":
-		return fixedAppend(fieldVar, "decode_sfixed64", 8, limitName)
+		return fixedAppend(fieldVar, "decode_s64", 8, limitName)
 	}
 	return nil
 }
@@ -866,16 +889,31 @@ func (g *generator) varintAppend(fieldVar string, asBool bool, limitName string)
 	}
 }
 
-// zigzagAppend decodes a varint bounded by limitName, applies the zig-zag
-// transform, and appends the result to fieldVar.
-func (g *generator) zigzagAppend(fieldVar, decodeMethod, limitName string) []gdast.Statement {
+// zigzag32Append decodes a varint bounded by limitName, applies the inline
+// 32-bit zig-zag transform, and appends the result to fieldVar.
+func (g *generator) zigzag32Append(fieldVar, limitName string) []gdast.Statement {
+	return []gdast.Statement{
+		g.decodeVarintGuard("data", "offset", limitName, "VARINT_NOT_FOUND"),
+		gdast.ExpressionStatement{
+			Expression: gdast.Call(
+				gdast.Attr(gdast.V(fieldVar), "append"),
+				zigzag32DecodeExpression(g.varintValueName()),
+			),
+		},
+		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
+	}
+}
+
+// zigzag64Append decodes a varint bounded by limitName, applies the 64-bit
+// zig-zag transform, and appends the result to fieldVar.
+func (g *generator) zigzag64Append(fieldVar, limitName string) []gdast.Statement {
 	return []gdast.Statement{
 		g.decodeVarintGuard("data", "offset", limitName, "VARINT_NOT_FOUND"),
 		gdast.ExpressionStatement{
 			Expression: gdast.Call(
 				gdast.Attr(gdast.V(fieldVar), "append"),
 				gdast.Call(
-					gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
+					gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_zigzag64"),
 					gdast.V(g.varintValueName()),
 				),
 			),
@@ -884,9 +922,9 @@ func (g *generator) zigzagAppend(fieldVar, decodeMethod, limitName string) []gda
 	}
 }
 
-// fixedAppend decodes a fixed-width numeric value bounded by limitName and
-// appends it to fieldVar.
-func fixedAppend(fieldVar, decodeMethod string, width int, limitName string) []gdast.Statement {
+// fixedAppend decodes a fixed-width numeric value directly from `data` bounded
+// by limitName and appends it to fieldVar.
+func fixedAppend(fieldVar, builtinMethod string, width int, limitName string) []gdast.Statement {
 	return []gdast.Statement{
 		gdast.IfStatement{
 			Condition: gdast.Gt(
@@ -900,11 +938,7 @@ func fixedAppend(fieldVar, decodeMethod string, width int, limitName string) []g
 		gdast.ExpressionStatement{
 			Expression: gdast.Call(
 				gdast.Attr(gdast.V(fieldVar), "append"),
-				gdast.Call(
-					gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
-					gdast.V("data"),
-					gdast.V("offset"),
-				),
+				gdast.Call(gdast.Attr(gdast.V("data"), builtinMethod), gdast.V("offset")),
 			),
 		},
 		gdast.Assign("offset", gdast.Lit(width), "+="),
@@ -946,16 +980,10 @@ func (g *generator) mapFieldDeserialization(mf *ast.MapField, locals fromBytesRa
 func (g *generator) mapEntryLoopBody(mf *ast.MapField, entryEndLocal string) []gdast.Statement {
 	return []gdast.Statement{
 		g.decodeVarintGuard("data", "entry_offset", entryEndLocal, "VARINT_NOT_FOUND"),
-		gdast.Var("entry_tag", "int", gdast.V(g.varintValueName())),
 		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
-		gdast.Var(
-			"entry_field_number",
-			"int",
-			gdast.Call(gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "get_field_number"), gdast.V("entry_tag")),
-		),
 		gdast.EmptyLine{},
 		gdast.MatchStatement{
-			Expression: gdast.V("entry_field_number"),
+			Expression: gdast.BinaryOp{Left: gdast.V(g.varintValueName()), Op: ">>", Right: gdast.Lit(3)},
 			Cases: []gdast.MatchCase{
 				{
 					Pattern: "1",
@@ -1005,21 +1033,21 @@ func (g *generator) mapEntryDecode(
 	case "int32", "int64", "uint32", "uint64", "bool":
 		return g.mapVarintAssign(target, protoType == "bool", entryEndLocal)
 	case "sint32":
-		return g.mapZigzagAssign(target, "decode_zigzag32", entryEndLocal)
+		return g.mapZigzag32Assign(target, entryEndLocal)
 	case "sint64":
-		return g.mapZigzagAssign(target, "decode_zigzag64", entryEndLocal)
+		return g.mapZigzag64Assign(target, entryEndLocal)
 	case "float":
 		return mapFixedAssign(target, "decode_float", 4, entryEndLocal)
 	case "double":
 		return mapFixedAssign(target, "decode_double", 8, entryEndLocal)
 	case "fixed32":
-		return mapFixedAssign(target, "decode_fixed32", 4, entryEndLocal)
+		return mapFixedAssign(target, "decode_u32", 4, entryEndLocal)
 	case "sfixed32":
-		return mapFixedAssign(target, "decode_sfixed32", 4, entryEndLocal)
+		return mapFixedAssign(target, "decode_s32", 4, entryEndLocal)
 	case "fixed64":
-		return mapFixedAssign(target, "decode_fixed64", 8, entryEndLocal)
+		return mapFixedAssign(target, "decode_u64", 8, entryEndLocal)
 	case "sfixed64":
-		return mapFixedAssign(target, "decode_sfixed64", 8, entryEndLocal)
+		return mapFixedAssign(target, "decode_s64", 8, entryEndLocal)
 	case "string":
 		return g.mapStringAssign(target, entryEndLocal)
 	case "bytes":
@@ -1042,15 +1070,25 @@ func (g *generator) mapVarintAssign(target string, asBool bool, entryEndLocal st
 	}
 }
 
-// mapZigzagAssign decodes a zig-zag varint from the map-entry range into
-// target.
-func (g *generator) mapZigzagAssign(target, decodeMethod, entryEndLocal string) []gdast.Statement {
+// mapZigzag32Assign decodes a 32-bit zig-zag varint from the map-entry range
+// into target.
+func (g *generator) mapZigzag32Assign(target, entryEndLocal string) []gdast.Statement {
+	return []gdast.Statement{
+		g.decodeVarintGuard("data", "entry_offset", entryEndLocal, "VARINT_NOT_FOUND"),
+		gdast.Assign(target, zigzag32DecodeExpression(g.varintValueName())),
+		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
+	}
+}
+
+// mapZigzag64Assign decodes a 64-bit zig-zag varint from the map-entry range
+// into target.
+func (g *generator) mapZigzag64Assign(target, entryEndLocal string) []gdast.Statement {
 	return []gdast.Statement{
 		g.decodeVarintGuard("data", "entry_offset", entryEndLocal, "VARINT_NOT_FOUND"),
 		gdast.Assign(
 			target,
 			gdast.Call(
-				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
+				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_zigzag64"),
 				gdast.V(g.varintValueName()),
 			),
 		),
@@ -1058,9 +1096,9 @@ func (g *generator) mapZigzagAssign(target, decodeMethod, entryEndLocal string) 
 	}
 }
 
-// mapFixedAssign decodes a fixed-width numeric from the map-entry range into
-// target.
-func mapFixedAssign(target, decodeMethod string, width int, entryEndLocal string) []gdast.Statement {
+// mapFixedAssign decodes a fixed-width numeric directly from `data` within the
+// map-entry range into target.
+func mapFixedAssign(target, builtinMethod string, width int, entryEndLocal string) []gdast.Statement {
 	return []gdast.Statement{
 		gdast.IfStatement{
 			Condition: gdast.Gt(
@@ -1073,11 +1111,7 @@ func mapFixedAssign(target, decodeMethod string, width int, entryEndLocal string
 		},
 		gdast.Assign(
 			target,
-			gdast.Call(
-				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), decodeMethod),
-				gdast.V("data"),
-				gdast.V("entry_offset"),
-			),
+			gdast.Call(gdast.Attr(gdast.V("data"), builtinMethod), gdast.V("entry_offset")),
 		),
 		gdast.Assign("entry_offset", gdast.Lit(width), "+="),
 	}

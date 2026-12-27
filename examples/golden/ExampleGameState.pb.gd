@@ -49,20 +49,13 @@ func to_bytes() -> PackedByteArray:
 	var result: PackedByteArray = PackedByteArray()
 	# Field players (repeated)
 	for item: ExamplePlayer in _players:
-		result.append_array(ProtoCoreUtils.encode_varint(10))
-		var msg_data: PackedByteArray = item.to_bytes()
-		result.append_array(ProtoCoreUtils.encode_varint(msg_data.size()))
-		result.append_array(msg_data)
+		ProtoCoreUtils.append_bytes_field(result, 10, item.to_bytes())
 	# Field timestamp
 	if _timestamp != 0:
-		result.append_array(ProtoCoreUtils.encode_varint(16))
-		result.append_array(ProtoCoreUtils.encode_varint(_timestamp))
+		ProtoCoreUtils.append_varint_field(result, 16, _timestamp)
 	# Field map_name
 	if _map_name != "":
-		result.append_array(ProtoCoreUtils.encode_varint(26))
-		var str_data: PackedByteArray = ProtoCoreUtils.encode_string(_map_name)
-		result.append_array(ProtoCoreUtils.encode_varint(str_data.size()))
-		result.append_array(str_data)
+		ProtoCoreUtils.append_string_field(result, 26, _map_name)
 	return result
 
 
@@ -81,10 +74,7 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 		var tag: int = gdproto_varint_value
 		offset += gdproto_varint_size
 
-		var field_number: int = ProtoCoreUtils.get_field_number(tag)
-		var wire_type: int = ProtoCoreUtils.get_wire_type(tag)
-
-		match field_number:
+		match tag >> 3:
 			1:
 				# Field players
 				if not gdproto_decode_varint(data, offset, end):
@@ -121,7 +111,7 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				offset += length
 			_:
 				# Skip unknown field
-				match wire_type:
+				match tag & 0x7:
 					0:  # Varint
 						if not gdproto_decode_varint(data, offset, end):
 							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND

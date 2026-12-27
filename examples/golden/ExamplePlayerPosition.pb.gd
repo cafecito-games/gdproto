@@ -47,16 +47,13 @@ func to_bytes() -> PackedByteArray:
 	var result: PackedByteArray = PackedByteArray()
 	# Field x
 	if _x != 0.0:
-		result.append_array(ProtoCoreUtils.encode_varint(13))
-		result.append_array(ProtoCoreUtils.encode_float(_x))
+		ProtoCoreUtils.append_float_field(result, 13, _x)
 	# Field y
 	if _y != 0.0:
-		result.append_array(ProtoCoreUtils.encode_varint(21))
-		result.append_array(ProtoCoreUtils.encode_float(_y))
+		ProtoCoreUtils.append_float_field(result, 21, _y)
 	# Field z
 	if _z != 0.0:
-		result.append_array(ProtoCoreUtils.encode_varint(29))
-		result.append_array(ProtoCoreUtils.encode_float(_z))
+		ProtoCoreUtils.append_float_field(result, 29, _z)
 	return result
 
 
@@ -75,31 +72,28 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 		var tag: int = gdproto_varint_value
 		offset += gdproto_varint_size
 
-		var field_number: int = ProtoCoreUtils.get_field_number(tag)
-		var wire_type: int = ProtoCoreUtils.get_wire_type(tag)
-
-		match field_number:
+		match tag >> 3:
 			1:
 				# Field x
 				if offset + 4 > end:
 					return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
-				_x = ProtoCoreUtils.decode_float(data, offset)
+				_x = data.decode_float(offset)
 				offset += 4
 			2:
 				# Field y
 				if offset + 4 > end:
 					return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
-				_y = ProtoCoreUtils.decode_float(data, offset)
+				_y = data.decode_float(offset)
 				offset += 4
 			3:
 				# Field z
 				if offset + 4 > end:
 					return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
-				_z = ProtoCoreUtils.decode_float(data, offset)
+				_z = data.decode_float(offset)
 				offset += 4
 			_:
 				# Skip unknown field
-				match wire_type:
+				match tag & 0x7:
 					0:  # Varint
 						if not gdproto_decode_varint(data, offset, end):
 							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND

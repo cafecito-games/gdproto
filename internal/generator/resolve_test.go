@@ -93,6 +93,8 @@ message Outer {
 		"the field must not be annotated as an enum\n%s", got)
 	assert.NotContains(t, got, "ProtoCoreUtils.encode_varint(_field)",
 		"a message field must not use the varint codec\n%s", got)
+	assert.NotContains(t, got, "ProtoCoreUtils.append_varint_field(",
+		"a message field must not use the varint field encoder\n%s", got)
 	assert.Contains(t, got, "func new_field()",
 		"a message field needs a constructor accessor\n%s", got)
 	assert.Contains(t, got, "_field.to_bytes()",
