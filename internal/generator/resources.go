@@ -176,6 +176,13 @@ func requiresRelocatedSetBackingVar(message *ast.Message, resource bool, fieldNa
 	return resource && len(message.Oneofs) > 0 && fieldName == "set"
 }
 
+func (g *generator) requiresRelocatedBackingVar(message *ast.Message, resource bool, fieldName string) bool {
+	if requiresRelocatedSetBackingVar(message, resource, fieldName) {
+		return true
+	}
+	return g.baseClassNames.Contains("_" + fieldName)
+}
+
 // reservedMessageMembers lists generated serialization methods and Godot
 // Object/Resource virtual methods that private oneof helpers must never reuse.
 var reservedMessageMembers = []string{
@@ -222,6 +229,9 @@ func (g *generator) fixedMessageDeclarationNamespace(
 	for _, property := range reservedBaseProperties {
 		used[property] = true
 	}
+	for _, baseMember := range g.baseClassNames.allocatedIdentifiers() {
+		used[baseMember] = true
+	}
 	if resource {
 		for nativeMethod := range resourceNativeMethods {
 			used[nativeMethod] = true
@@ -231,12 +241,12 @@ func (g *generator) fixedMessageDeclarationNamespace(
 		used[nestedEnum.Name] = true
 	}
 	for _, field := range message.Fields {
-		if !requiresRelocatedSetBackingVar(message, resource, field.Name) {
+		if !g.requiresRelocatedBackingVar(message, resource, field.Name) {
 			used["_"+field.Name] = true
 		}
 	}
 	for _, mapField := range message.Maps {
-		if !requiresRelocatedSetBackingVar(message, resource, mapField.Name) {
+		if !g.requiresRelocatedBackingVar(message, resource, mapField.Name) {
 			used["_"+mapField.Name] = true
 		}
 	}
@@ -307,6 +317,42 @@ func (g *generator) allocateMessageNames(
 	resource bool,
 	accessors accessorNames,
 ) {
+	for _, nestedEnum := range message.NestedEnums {
+		if g.baseClassNames.Contains(nestedEnum.Name) {
+			g.recordError(fmt.Errorf(
+				"nested enum %q in message %q conflicts with reserved runtime base-class member; rename the enum",
+				nestedEnum.Name, message.Name,
+			))
+		}
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name != "" && g.baseClassNames.Contains(oneofEnumName(oneof.Name)) {
+			g.recordError(fmt.Errorf(
+				"oneof %q in message %q generates enum %s, which conflicts with reserved runtime base-class member; rename the oneof",
+				oneof.Name, message.Name, oneofEnumName(oneof.Name),
+			))
+		}
+	}
+	for _, preferred := range g.preferredAccessorNames(message) {
+		accessor := accessors.get(preferred)
+		if g.baseClassNames.Contains(accessor) {
+			g.recordError(fmt.Errorf(
+				"accessor %s() in message %q conflicts with reserved runtime base-class member; rename the field",
+				accessor, message.Name,
+			))
+		}
+	}
+	for _, field := range g.collectEnumFields(message) {
+		for _, helper := range []string{"_get_enum_name_" + field.Name, "_parse_enum_value_" + field.Name} {
+			if g.baseClassNames.Contains(helper) {
+				g.recordError(fmt.Errorf(
+					"enum helper %s() in message %q conflicts with reserved runtime base-class member; rename the field",
+					helper, message.Name,
+				))
+			}
+		}
+	}
+
 	used := g.fixedMessageDeclarationNamespace(message, resource, accessors)
 
 	// On Resource messages, legacy `.tres`/`.res` files written before single-slot
@@ -362,13 +408,13 @@ func (g *generator) allocateMessageNames(
 	}
 
 	for _, field := range message.Fields {
-		if requiresRelocatedSetBackingVar(message, resource, field.Name) {
-			g.fieldStorageNames[field] = claimSynthesizedName("_set")
+		if g.requiresRelocatedBackingVar(message, resource, field.Name) {
+			g.fieldStorageNames[field] = claimSynthesizedName("_" + field.Name)
 		}
 	}
 	for _, mapField := range message.Maps {
-		if requiresRelocatedSetBackingVar(message, resource, mapField.Name) {
-			g.mapStorageNames[mapField] = claimSynthesizedName("_set")
+		if g.requiresRelocatedBackingVar(message, resource, mapField.Name) {
+			g.mapStorageNames[mapField] = claimSynthesizedName("_" + mapField.Name)
 		}
 	}
 	for _, field := range message.Fields {

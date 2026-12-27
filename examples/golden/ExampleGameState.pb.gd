@@ -72,10 +72,10 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 
 	while offset < data.size():
 		# Read field tag
-		if not _decode_varint(data, offset):
+		if not _gdproto_decode_varint(data, offset):
 			return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-		var tag: int = _varint_value
-		offset += _varint_size
+		var tag: int = _gdproto_varint_value
+		offset += _gdproto_varint_size
 
 		var field_number: int = ProtoCoreUtils.get_field_number(tag)
 		var wire_type: int = ProtoCoreUtils.get_wire_type(tag)
@@ -83,10 +83,10 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 		match field_number:
 			1:
 				# Field players
-				if not _decode_varint(data, offset):
+				if not _gdproto_decode_varint(data, offset):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += _varint_size
-				var length: int = _varint_value
+				offset += _gdproto_varint_size
+				var length: int = _gdproto_varint_value
 				if offset + length > data.size():
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				var msg_data: PackedByteArray = data.slice(offset, offset + length)
@@ -98,16 +98,16 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				offset += length
 			2:
 				# Field timestamp
-				if not _decode_varint(data, offset):
+				if not _gdproto_decode_varint(data, offset):
 					return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-				_timestamp = _varint_value
-				offset += _varint_size
+				_timestamp = _gdproto_varint_value
+				offset += _gdproto_varint_size
 			3:
 				# Field map_name
-				if not _decode_varint(data, offset):
+				if not _gdproto_decode_varint(data, offset):
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += _varint_size
-				var length: int = _varint_value
+				offset += _gdproto_varint_size
+				var length: int = _gdproto_varint_value
 				if offset + length > data.size():
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_map_name = ProtoCoreUtils.decode_string(data, offset, length)
@@ -116,15 +116,15 @@ func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
 				# Skip unknown field
 				match wire_type:
 					0:  # Varint
-						if not _decode_varint(data, offset):
+						if not _gdproto_decode_varint(data, offset):
 							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-						offset += _varint_size
+						offset += _gdproto_varint_size
 					1:  # Fixed64
 						offset += 8
 					2:  # Length-delimited
-						if not _decode_varint(data, offset):
+						if not _gdproto_decode_varint(data, offset):
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-						offset += _varint_size + _varint_value
+						offset += _gdproto_varint_size + _gdproto_varint_value
 					5:  # Fixed32
 						offset += 4
 					_:

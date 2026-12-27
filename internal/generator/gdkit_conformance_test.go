@@ -309,10 +309,15 @@ message CollidingPacket {
   int64 varint_value_2 = 2;
   int32 varint_size = 3;
   bool decode_varint = 4;
+  int64 gdproto_varint_value = 5;
+  int64 gdproto_varint_value_2 = 6;
+  int32 gdproto_varint_size = 7;
+  bool gdproto_decode_varint = 8;
 }
 message StoredCollidingPacket {
   option (gdproto.resource) = true;
   int64 varint_value = 1;
+  int64 gdproto_varint_value = 2;
 }
 `
 	tokens, err := lexer.Tokenize(schema, "colliding.proto")

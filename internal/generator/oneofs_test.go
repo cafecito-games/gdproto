@@ -284,14 +284,14 @@ message AllDecode {
 		transition string
 		assignment string
 	}{
-		{"_select_choice_2(ChoiceOneOf.INT_ARM)", "_choice_storage = _varint_value"},
-		{"_select_choice_2(ChoiceOneOf.SINT_ARM)", "_choice_storage = ProtoCoreUtils.decode_zigzag32(_varint_value)"},
+		{"_select_choice_2(ChoiceOneOf.INT_ARM)", "_choice_storage = _gdproto_varint_value"},
+		{"_select_choice_2(ChoiceOneOf.SINT_ARM)", "_choice_storage = ProtoCoreUtils.decode_zigzag32(_gdproto_varint_value)"},
 		{"_select_choice_2(ChoiceOneOf.FIXED_ARM)", "_choice_storage = ProtoCoreUtils.decode_fixed32(data, offset)"},
 		{"_select_choice_2(ChoiceOneOf.FLOAT_ARM)", "_choice_storage = ProtoCoreUtils.decode_float(data, offset)"},
-		{"_select_choice_2(ChoiceOneOf.BOOL_ARM)", "_choice_storage = _varint_value != 0"},
+		{"_select_choice_2(ChoiceOneOf.BOOL_ARM)", "_choice_storage = _gdproto_varint_value != 0"},
 		{"_select_choice_2(ChoiceOneOf.STRING_ARM)", "_choice_storage = ProtoCoreUtils.decode_string(data, offset, length)"},
 		{"_select_choice_2(ChoiceOneOf.BYTES_ARM)", "_choice_storage = data.slice(offset, offset + length)"},
-		{"_select_choice_2(ChoiceOneOf.ENUM_ARM)", "_choice_storage = _varint_value as AllDecodeTopMode.TopMode"},
+		{"_select_choice_2(ChoiceOneOf.ENUM_ARM)", "_choice_storage = _gdproto_varint_value as AllDecodeTopMode.TopMode"},
 		{"_select_choice_2(ChoiceOneOf.MESSAGE_ARM)", "_choice_storage = msg_item"},
 	} {
 		wantSequence := pair.transition + "\n\t\t\t\t" + pair.assignment

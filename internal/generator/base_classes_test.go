@@ -91,27 +91,41 @@ message Ping {}`, "ping.proto")
 }
 
 func TestGenerateRuntimeBaseClassesDefaultVarintStateAndMangling(t *testing.T) {
-	t.Run("non-colliding schema emits preferred varint state and helper without export annotations", func(t *testing.T) {
-		file := mustParseProtoFile(t, `syntax = "proto3";
+	t.Run("default runtime base classes emit invariant varint state across non-colliding and colliding schemas", func(t *testing.T) {
+		pingFile := mustParseProtoFile(t, `syntax = "proto3";
 message Ping {
   int32 count = 1;
 }`, "ping.proto")
-		entries := []generator.FileEntry{{File: file, Filename: "ping.proto"}}
+		pingEntries := []generator.FileEntry{{File: pingFile, Filename: "ping.proto"}}
 
-		baseClasses, err := generator.GenerateRuntimeBaseClasses(entries)
+		baseClasses, err := generator.GenerateRuntimeBaseClasses(pingEntries)
 		require.NoError(t, err)
 		require.Len(t, baseClasses, 2)
 
-		baseClassesAgain, err := generator.GenerateRuntimeBaseClasses(entries)
+		hostileFile := mustParseProtoFile(t, `syntax = "proto3";
+message Sample {
+  int64 varint_value = 1;
+  int32 varint_size = 2;
+  bool decode_varint = 3;
+  int64 gdproto_varint_value = 4;
+  int64 gdproto_varint_value_2 = 5;
+  int32 gdproto_varint_size = 6;
+  bool gdproto_decode_varint = 7;
+  map<string, int32> gdproto_varint_map = 8;
+}`, "sample.proto")
+		hostileEntries := []generator.FileEntry{{File: hostileFile, Filename: "sample.proto"}}
+
+		hostileBaseClasses, err := generator.GenerateRuntimeBaseClasses(hostileEntries)
 		require.NoError(t, err)
-		require.Len(t, baseClassesAgain, 2)
+		require.Len(t, hostileBaseClasses, 2)
 
 		protoMessage := baseClasses[0]
 		assert.Equal(t, generator.ProtoMessageFilename, protoMessage.Filename)
 		assert.Equal(t, generator.ProtoMessageClassName, protoMessage.ClassName)
 		require.NotNil(t, protoMessage.Class)
 		protoMessageSource := mustSource(t, protoMessage)
-		assert.Equal(t, protoMessageSource, mustSource(t, baseClassesAgain[0]))
+		assert.Equal(t, protoMessageSource, mustSource(t, hostileBaseClasses[0]),
+			"ProtoMessage must remain byte-identical across separate generation requests")
 		assert.Contains(t, protoMessageSource, "class_name ProtoMessage\n")
 		assert.Contains(t, protoMessageSource, "extends RefCounted\n")
 
@@ -120,59 +134,62 @@ message Ping {
 		assert.Equal(t, generator.ProtoResourceMessageClassName, protoResourceMessage.ClassName)
 		require.NotNil(t, protoResourceMessage.Class)
 		protoResourceSource := mustSource(t, protoResourceMessage)
-		assert.Equal(t, protoResourceSource, mustSource(t, baseClassesAgain[1]))
+		assert.Equal(t, protoResourceSource, mustSource(t, hostileBaseClasses[1]),
+			"ProtoResourceMessage must remain byte-identical across separate generation requests")
 		assert.Contains(t, protoResourceSource, "class_name ProtoResourceMessage\n")
 		assert.Contains(t, protoResourceSource, "extends Resource\n")
 
 		for _, source := range []string{protoMessageSource, protoResourceSource} {
-			assert.Contains(t, source, "var _varint_value: int = 0\n")
-			assert.Contains(t, source, "var _varint_size: int = 0\n")
-			assert.Contains(t, source, "func _decode_varint(data: PackedByteArray, offset: int) -> bool:\n")
+			assert.Contains(t, source, "var _gdproto_varint_value: int = 0\n")
+			assert.Contains(t, source, "var _gdproto_varint_size: int = 0\n")
+			assert.Contains(t, source, "func _gdproto_decode_varint(data: PackedByteArray, offset: int) -> bool:\n")
 			assert.Contains(t, source, "while offset + size < data.size():\n")
 			assert.Contains(t, source, "result |= (current_byte & 0x7f) << shift\n")
 			assert.Contains(t, source, "if shift > 63:\n\t\t\tbreak\n")
-			assert.Contains(t, source, "\t_varint_value = 0\n\t_varint_size = -1\n\treturn false\n")
-			assert.NotContains(t, source, "@export")
-		}
-	})
-
-	t.Run("colliding schema mangles default base class varint members and generated from_bytes references", func(t *testing.T) {
-		file := mustParseProtoFile(t, `syntax = "proto3";
-message Sample {
-  int64 varint_value = 1;
-  int32 varint_size = 2;
-  bool decode_varint = 3;
-}`, "sample.proto")
-		entries := []generator.FileEntry{{File: file, Filename: "sample.proto"}}
-
-		names, err := generator.AllocateBaseClassNames(entries)
-		require.NoError(t, err)
-		assert.Equal(t, "_varint_value_2", names.Resolve("_varint_value"))
-		assert.Equal(t, "_varint_size_2", names.Resolve("_varint_size"))
-		assert.Equal(t, "_decode_varint_2", names.Resolve("_decode_varint"))
-
-		baseClasses, err := generator.GenerateRuntimeBaseClasses(entries)
-		require.NoError(t, err)
-		require.Len(t, baseClasses, 2)
-		for _, baseClass := range baseClasses {
-			source := mustSource(t, baseClass)
-			assert.Contains(t, source, "var _varint_value_2: int = 0\n")
-			assert.Contains(t, source, "var _varint_size_2: int = 0\n")
-			assert.Contains(t, source, "func _decode_varint_2(data: PackedByteArray, offset: int) -> bool:\n")
+			assert.Contains(t, source, "\t_gdproto_varint_value = 0\n\t_gdproto_varint_size = -1\n\treturn false\n")
 			assert.NotContains(t, source, "@export")
 		}
 
-		files, err := generator.Generate(file, "sample.proto", nil)
+		files, err := generator.Generate(hostileFile, "sample.proto", nil)
 		require.NoError(t, err)
 		sample := findFile(files, "SampleSample")
 		require.NotNil(t, sample)
 		sampleSource := mustSource(t, *sample)
-		assert.Contains(t, sampleSource, "if not _decode_varint_2(data, offset):")
-		assert.Contains(t, sampleSource, "var tag: int = _varint_value_2")
-		assert.Contains(t, sampleSource, "offset += _varint_size_2")
-		assert.Contains(t, sampleSource, "_varint_value = _varint_value_2")
-		assert.Contains(t, sampleSource, "_varint_size = _varint_value_2")
-		assert.Contains(t, sampleSource, "_decode_varint = _varint_value_2 != 0")
+		for _, want := range []string{
+			"var _varint_value: int = 0\n",
+			"var _varint_size: int = 0\n",
+			"var _decode_varint: bool = false\n",
+			"var _gdproto_varint_value_3: int = 0\n",
+			"var _gdproto_varint_value_2: int = 0\n",
+			"var _gdproto_varint_size_2: int = 0\n",
+			"var _gdproto_decode_varint_2: bool = false\n",
+			"func set_gdproto_varint_value(value: int) -> void:\n\t_gdproto_varint_value_3 = value",
+			"func get_gdproto_varint_value() -> int:\n\treturn _gdproto_varint_value_3",
+			"if not _gdproto_decode_varint(data, offset):",
+			"var tag: int = _gdproto_varint_value",
+			"offset += _gdproto_varint_size",
+			"_varint_value = _gdproto_varint_value",
+			"_gdproto_varint_value_3 = _gdproto_varint_value",
+			"_gdproto_varint_size_2 = _gdproto_varint_value",
+			"_gdproto_decode_varint_2 = _gdproto_varint_value != 0",
+		} {
+			assert.Contains(t, sampleSource, want)
+		}
+		assert.NotContains(t, sampleSource, "var _gdproto_varint_value:")
+		assert.NotContains(t, sampleSource, "var _gdproto_varint_size:")
+		assert.NotContains(t, sampleSource, "var _gdproto_decode_varint:")
+	})
+
+	t.Run("nested enum colliding with fixed runtime base class member fails closed", func(t *testing.T) {
+		file := mustParseProtoFile(t, `syntax = "proto3";
+message Broken {
+  enum _gdproto_varint_value {
+    ZERO = 0;
+  }
+}`, "broken.proto")
+		_, err := generator.Generate(file, "broken.proto", nil)
+		require.ErrorContains(t, err, `_gdproto_varint_value`)
+		require.ErrorContains(t, err, "reserved runtime base-class member")
 	})
 
 	t.Run("empty explicit specs emit empty base class shells", func(t *testing.T) {
@@ -780,19 +797,37 @@ func TestMangledRuntimeBaseClassesPassGodotStrictCompileAndPersistence(t *testin
 		t.Skip("godot not on PATH")
 	}
 
+	const timestampSchema = `syntax = "proto3";
+package google.protobuf;
+message Timestamp {
+  int64 seconds = 1;
+  int32 nanos = 2;
+}
+`
 	const schema = `syntax = "proto3";
+import "google/protobuf/timestamp.proto";
+
 message HostilePlain {
   int64 varint_value = 1;
   int64 varint_value_2 = 2;
   int32 varint_size = 3;
   bool decode_varint = 4;
   repeated int32 ids = 5;
+  int64 gdproto_varint_value = 6;
+  int64 gdproto_varint_value_2 = 7;
+  int32 gdproto_varint_size = 8;
+  bool gdproto_decode_varint = 9;
+  google.protobuf.Timestamp updated_at = 10;
 }
 message HostileStored {
   option (gdproto.resource) = true;
   int64 varint_value = 1;
   int32 varint_size = 2;
   bool decode_varint = 3;
+  int64 gdproto_varint_value = 6;
+  int32 gdproto_varint_size = 7;
+  bool gdproto_decode_varint = 8;
+  map<string, int32> gdproto_varint_map = 9;
   oneof choice {
     int32 count = 4;
     string label = 5;
@@ -806,27 +841,43 @@ message HostileLegacyOneofStored {
   }
 }
 `
-	file := mustParseProtoFile(t, schema, "hostile.proto")
-	entries := []generator.FileEntry{{File: file, Filename: "hostile.proto"}}
+	timestampFile := mustParseProtoFile(t, timestampSchema, "google/protobuf/timestamp.proto")
+	timestampEntry := generator.FileEntry{File: timestampFile, Filename: "google/protobuf/timestamp.proto"}
 
-	names, err := generator.AllocateBaseClassNames(entries)
+	file := mustParseProtoFile(t, schema, "hostile.proto")
+	passOneEntries := []generator.FileEntry{
+		{File: file, Filename: "hostile.proto"},
+		timestampEntry,
+	}
+
+	names, err := generator.AllocateBaseClassNames(passOneEntries)
 	require.NoError(t, err)
-	require.Equal(t, "_varint_value_3", names.Resolve("_varint_value"))
-	require.Equal(t, "_varint_size_2", names.Resolve("_varint_size"))
-	require.Equal(t, "_decode_varint_2", names.Resolve("_decode_varint"))
+	require.Equal(t, "_gdproto_varint_value", names.Resolve("_gdproto_varint_value"))
+	require.Equal(t, "_gdproto_varint_size", names.Resolve("_gdproto_varint_size"))
+	require.Equal(t, "_gdproto_decode_varint", names.Resolve("_gdproto_decode_varint"))
 
 	customNames, err := generator.AllocateBaseClassNamesWithSpecs(
-		entries,
+		passOneEntries,
 		[]generator.BaseClassMemberSpec{{PreferredName: "end_offset"}},
 	)
 	require.NoError(t, err)
 	require.Equal(t, "end_offset_2", customNames.Resolve("end_offset"))
 
-	files, err := generator.Generate(file, "hostile.proto", nil)
+	passOneFiles, err := generator.Generate(file, "hostile.proto", []generator.FileEntry{timestampEntry})
+	require.NoError(t, err)
+	passOneBaseClasses, err := generator.GenerateRuntimeBaseClasses(passOneEntries)
 	require.NoError(t, err)
 
-	baseClasses, err := generator.GenerateRuntimeBaseClasses(entries)
+	// Simulate the second separate generation pass (google/protobuf/timestamp.proto
+	// into the same output directory), which overwrites proto_message.gd and
+	// proto_resource_message.gd without visibility into hostile.proto.
+	passTwoEntries := []generator.FileEntry{timestampEntry}
+	passTwoFiles, err := generator.Generate(timestampFile, "google/protobuf/timestamp.proto", nil)
 	require.NoError(t, err)
+	passTwoBaseClasses, err := generator.GenerateRuntimeBaseClasses(passTwoEntries)
+	require.NoError(t, err)
+	require.Equal(t, mustSource(t, passOneBaseClasses[0]), mustSource(t, passTwoBaseClasses[0]))
+	require.Equal(t, mustSource(t, passOneBaseClasses[1]), mustSource(t, passTwoBaseClasses[1]))
 
 	projectDir := t.TempDir()
 	generatedDir := filepath.Join(projectDir, "generated")
@@ -854,7 +905,8 @@ gdscript/warnings/unsafe_void_return=2
 `
 	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "project.godot"), []byte(strictProjectGodot), 0o600))
 
-	for _, generated := range append(files, baseClasses...) {
+	// Write Pass 1 outputs, then overwrite shared runtime files with Pass 2 outputs.
+	for _, generated := range append(append(passOneFiles, passOneBaseClasses...), append(passTwoFiles, passTwoBaseClasses...)...) {
 		content := mustSource(t, generated)
 		require.NoError(t, os.WriteFile(filepath.Join(generatedDir, generated.Filename), []byte(content), 0o600))
 		require.NoError(t, os.WriteFile(
@@ -891,6 +943,11 @@ func _init() -> void:
 	plain.set_varint_value_2(9001)
 	plain.set_varint_size(-1)
 	plain.set_decode_varint(true)
+	plain.set_gdproto_varint_value(-42)
+	plain.set_gdproto_varint_value_2(12345)
+	plain.set_gdproto_varint_size(77)
+	plain.set_gdproto_decode_varint(true)
+	plain.new_updated_at().set_seconds(1700000000)
 	var decoded_plain: HostileHostilePlain = HostileHostilePlain.new()
 	if decoded_plain.from_bytes(plain.to_bytes()) != ProtoCoreUtils.ProtobufError.NO_ERRORS:
 		push_error("plain round-trip failed")
@@ -904,6 +961,18 @@ func _init() -> void:
 		push_error("plain decoded fields clobbered by base helper")
 		quit(1)
 		return
+	if decoded_plain.get_gdproto_varint_value() != -42 or decoded_plain.get_gdproto_varint_value_2() != 12345:
+		push_error("plain relocated gdproto_varint_value fields mismatch")
+		quit(1)
+		return
+	if decoded_plain.get_gdproto_varint_size() != 77 or not decoded_plain.get_gdproto_decode_varint():
+		push_error("plain relocated gdproto_varint_size/decode fields mismatch")
+		quit(1)
+		return
+	if decoded_plain.get_updated_at().get_seconds() != 1700000000:
+		push_error("second-pass timestamp round-trip mismatch")
+		quit(1)
+		return
 
 	var stored: HostileHostileStored = HostileHostileStored.new()
 	if not (stored is ProtoResourceMessage) or not (stored is Resource):
@@ -913,6 +982,10 @@ func _init() -> void:
 	stored.set_varint_value(777)
 	stored.set_varint_size(3)
 	stored.set_decode_varint(true)
+	stored.set_gdproto_varint_value(888)
+	stored.set_gdproto_varint_size(5)
+	stored.set_gdproto_decode_varint(true)
+	stored.add_gdproto_varint_map("k", 99)
 	stored.set_count(0)
 	var decoded_stored: HostileHostileStored = HostileHostileStored.new()
 	if decoded_stored.from_bytes(stored.to_bytes()) != ProtoCoreUtils.ProtobufError.NO_ERRORS:
@@ -926,7 +999,7 @@ func _init() -> void:
 		quit(1)
 		return
 	var saved_tres: String = FileAccess.get_file_as_string(save_path)
-	if saved_tres.contains("_varint_value_3") or saved_tres.contains("_varint_size_2"):
+	if saved_tres.contains("_gdproto_varint_value =") or saved_tres.contains("_gdproto_varint_size ="):
 		push_error("transient base scratch state leaked into .tres")
 		quit(1)
 		return
@@ -935,7 +1008,7 @@ func _init() -> void:
 		"",
 		ResourceLoader.CACHE_MODE_IGNORE,
 	) as HostileHostileStored
-	if loaded == null or loaded.get_varint_value() != 777 or not loaded.has_count() or loaded.get_count() != 0:
+	if loaded == null or loaded.get_varint_value() != 777 or loaded.get_gdproto_varint_value() != 888 or not loaded.has_count() or loaded.get_count() != 0:
 		push_error("loaded resource state mismatch")
 		quit(1)
 		return
@@ -983,7 +1056,7 @@ func _init() -> void:
 	assert.NotContains(t, strictLog, "SCRIPT WARNING:")
 	assert.NotContains(t, strictLog, "Parse Error:")
 	assert.NotContains(t, strictLog, "Compile Error:")
-	assert.Contains(t, strictLog, "STRICT_COMPILE_OK count=6")
+	assert.Contains(t, strictLog, "STRICT_COMPILE_OK count=7")
 
 	runtimeOutput, err := exec.Command(godotBinary, "--headless", "--path", projectDir, "-s", "res://runtime_check.gd").CombinedOutput()
 	require.NoError(t, err, "runtime_check failed:\n%s", string(runtimeOutput))

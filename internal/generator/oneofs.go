@@ -288,7 +288,7 @@ func (g *generator) generateResourceLegacyOneofSetMethod(
 	for _, field := range message.Fields {
 		storageName := g.fieldStorageVar(field)
 		legacyProperty := "_" + field.Name
-		if storageName == legacyProperty {
+		if storageName == legacyProperty || g.baseClassNames.Contains(legacyProperty) {
 			continue
 		}
 		var assignStatements []gdast.Statement
@@ -342,7 +342,7 @@ func (g *generator) generateResourceLegacyOneofSetMethod(
 	for _, mapField := range message.Maps {
 		storageName := g.mapStorageVar(mapField)
 		legacyProperty := "_" + mapField.Name
-		if storageName == legacyProperty {
+		if storageName == legacyProperty || g.baseClassNames.Contains(legacyProperty) {
 			continue
 		}
 		entryKeyLocal := allocateCollisionSafeLocal("entry_key", declarationNamespace, []string{propertyParam, valueParam})
