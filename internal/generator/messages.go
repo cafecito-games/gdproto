@@ -54,6 +54,9 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 	for _, nativeMethod := range sortedNativeMethods() {
 		declarationNamespace[nativeMethod] = true
 	}
+	for _, baseMember := range g.baseClassNames.allocatedIdentifiers() {
+		declarationNamespace[baseMember] = true
+	}
 	var statements []gdast.Node
 
 	for _, e := range m.NestedEnums {
@@ -141,9 +144,9 @@ func (g *generator) generateMessageClass(m *ast.Message, className string) *gdas
 	serialization = append(serialization, g.generateToString(m, accessorNames, declarationNamespace))
 	statements = append(statements, serialization...)
 
-	baseClass := "RefCounted"
+	baseClass := ProtoMessageClassName
 	if resource {
-		baseClass = "Resource"
+		baseClass = ProtoResourceMessageClassName
 	}
 	return &gdast.ClassDefinition{
 		ClassNameDirective: className,

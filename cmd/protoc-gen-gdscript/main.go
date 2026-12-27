@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/pluginpb"
 
+	"github.com/cafecito-games/gdproto/internal/ast"
 	"github.com/cafecito-games/gdproto/internal/descriptors"
 	"github.com/cafecito-games/gdproto/internal/gdprotopb"
 	"github.com/cafecito-games/gdproto/internal/generator"
@@ -86,12 +87,18 @@ func run(in io.Reader, out io.Writer) error {
 	}
 
 	fileIndex := make(map[string]int, len(request.GetProtoFile()))
+	allEntries := make([]generator.FileEntry, 0, len(files))
 	for i, descriptor := range request.GetProtoFile() {
 		fileIndex[descriptor.GetName()] = i
+		allEntries = append(allEntries, generator.FileEntry{
+			File:     files[i],
+			Filename: descriptor.GetName(),
+		})
 	}
 
 	emittedFrom := map[string]string{}
 	var emittedFiles []*pluginpb.CodeGeneratorResponse_File
+	requestedFiles := make([]*ast.ProtoFile, 0, len(request.GetFileToGenerate()))
 
 	for _, name := range request.GetFileToGenerate() {
 		index, ok := fileIndex[name]
@@ -99,6 +106,7 @@ func run(in io.Reader, out io.Writer) error {
 			continue
 		}
 		file := files[index]
+		requestedFiles = append(requestedFiles, file)
 
 		if errs := validator.Validate(file, name); len(errs) != 0 {
 			var builder strings.Builder
@@ -151,10 +159,28 @@ func run(in io.Reader, out io.Writer) error {
 		}
 	}
 
+	if generator.HasMessages(requestedFiles...) {
+		baseClasses, err := generator.GenerateRuntimeBaseClasses(allEntries)
+		if err != nil {
+			message := err.Error()
+			response.Error = &message
+			return writeResponse(out, response)
+		}
+		for _, baseClass := range baseClasses {
+			source, err := baseClass.Source()
+			if err != nil {
+				message := err.Error()
+				response.Error = &message
+				return writeResponse(out, response)
+			}
+			emittedFiles = append(emittedFiles, fileEntries(baseClass.Filename, source)...)
+		}
+	}
+
 	if len(emittedFiles) > 0 {
 		emittedFiles = append(
 			emittedFiles,
-			fileEntries("proto_core_utils.gd", generator.GenerateProtoCoreUtilsRaw())...,
+			fileEntries(generator.ProtoCoreUtilsFilename, generator.GenerateProtoCoreUtilsRaw())...,
 		)
 	}
 	response.File = emittedFiles

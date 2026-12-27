@@ -179,7 +179,7 @@ message Envelope {
 	envelope := findFile(disabledFiles, "AppEnvelope")
 	require.NotNil(t, envelope)
 	envelopeSource := mustSource(t, *envelope)
-	assert.Contains(t, envelopeSource, "extends Resource")
+	assert.Contains(t, envelopeSource, "extends ProtoResourceMessage")
 	assert.Contains(t, envelopeSource, "@export_storage var _name: String")
 	assert.Contains(t, envelopeSource, "func set_name_pb(")
 	assert.Contains(t, envelopeSource, "func has_level() -> bool:")

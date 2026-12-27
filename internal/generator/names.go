@@ -116,6 +116,10 @@ type indexEntry struct {
 // generate the same GDScript class name; the user can disambiguate by
 // setting (gdproto.class_prefix) on one of the offending files.
 func NewNameResolver(entries []FileEntry) (*NameResolver, error) {
+	return newNameResolver(entries, hasMessagesInEntries(entries))
+}
+
+func newNameResolver(entries []FileEntry, reserveMessageBaseClasses bool) (*NameResolver, error) {
 	var indexed []indexEntry
 	for _, e := range entries {
 		prefix, err := ResolvePrefix(e.File, e.Filename)
@@ -142,6 +146,31 @@ func NewNameResolver(entries []FileEntry) (*NameResolver, error) {
 	byClass := make(map[string][]indexEntry, len(indexed))
 	for _, entry := range indexed {
 		byClass[entry.class] = append(byClass[entry.class], entry)
+	}
+	reservedRuntimeClasses := reservedCoreRuntimeClassNames
+	if reserveMessageBaseClasses {
+		reservedRuntimeClasses = make([]string, 0, len(reservedCoreRuntimeClassNames)+len(reservedMessageRuntimeClassNames))
+		reservedRuntimeClasses = append(reservedRuntimeClasses, reservedCoreRuntimeClassNames...)
+		reservedRuntimeClasses = append(reservedRuntimeClasses, reservedMessageRuntimeClassNames...)
+	}
+	for _, reservedClass := range reservedRuntimeClasses {
+		entries := byClass[reservedClass]
+		if len(entries) == 0 {
+			continue
+		}
+		ordered := append([]indexEntry(nil), entries...)
+		sort.Slice(ordered, func(i, j int) bool {
+			if ordered[i].filename != ordered[j].filename {
+				return ordered[i].filename < ordered[j].filename
+			}
+			return ordered[i].fqn < ordered[j].fqn
+		})
+		return nil, fmt.Errorf(
+			"class name collision with generated runtime class: class %q produced by %q (from %s); set option (gdproto.class_prefix) to disambiguate",
+			reservedClass,
+			ordered[0].fqn,
+			ordered[0].filename,
+		)
 	}
 	for class, entries := range byClass {
 		if len(entries) < 2 {

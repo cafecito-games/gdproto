@@ -6,6 +6,10 @@ const BINARY_SAVE_PATH := "user://gdproto-no-text-resource.res"
 
 func test_text_format_methods_omitted_and_debug_string_preserved():
 	var empty := MessagesEmptyMessage.new()
+	var empty_variant: Variant = empty
+	expect_equal(empty is ProtoMessage, true)
+	expect_equal(empty is RefCounted, true)
+	expect_equal(empty_variant is ProtoResourceMessage, false)
 	expect_equal(empty.has_method("to_text"), false)
 	expect_equal(empty.has_method("from_text"), false)
 	expect_equal(empty.has_method("to_bytes"), true)
@@ -81,6 +85,10 @@ func test_oneof_optional_collections_and_resource_without_text_format():
 
 	_remove_saved_resource()
 	var stored := ResourceStoredMessage.new()
+	var stored_variant: Variant = stored
+	expect_equal(stored is ProtoResourceMessage, true)
+	expect_equal(stored is Resource, true)
+	expect_equal(stored_variant is ProtoMessage, false)
 	expect_equal(stored.has_method("to_text"), false)
 	expect_equal(stored.has_method("from_text"), false)
 	stored.set_name_pb("wire-only")

@@ -71,6 +71,10 @@ godot/generated/
   ExamplePlayerStatus.pb.gd.uid
   proto_core_utils.gd
   proto_core_utils.gd.uid
+  proto_message.gd
+  proto_message.gd.uid
+  proto_resource_message.gd
+  proto_resource_message.gd.uid
 ```
 
 The class prefix (`Example`) is derived from the proto filename. Each file
@@ -88,7 +92,9 @@ protoc \
   proto/example.proto
 ```
 
-The plugin emits the same per-class files plus `proto_core_utils.gd`. Only
+The plugin emits the same per-class files plus the generated runtime scripts
+(`proto_core_utils.gd`, and `proto_message.gd` / `proto_resource_message.gd`
+whenever at least one message is generated). Only
 the files passed on the command line (i.e. listed in `file_to_generate`) are
 generated; imports are walked for type resolution but do not produce output.
 If you need wrappers for an imported `.proto`, add it to the input set.
@@ -182,10 +188,11 @@ generated code to fit the limits would make it worse, not better. No other rule
 is suppressed. The directive has to be line 1 because
 `max-public-methods` is reported against the class global scope there, and a
 `gdkit:disable` reaches only from its own line to the end of the file.
-The sibling `proto_core_utils.gd` runtime carries no such directive, and needs
-none: it is a fixed file rather than one generated per message, so its length
-and its method and return counts do not grow with the schema, and it stays
-within every default limit on its own.
+The sibling runtime scripts (`proto_core_utils.gd`, `proto_message.gd`, and
+`proto_resource_message.gd`) carry no such directive, and need
+none: they are fixed runtime files rather than generated per message, so their length
+and their method and return counts do not grow with the schema, and they stay
+within every default limit on their own.
 
 
 ### `uid://` sidecars

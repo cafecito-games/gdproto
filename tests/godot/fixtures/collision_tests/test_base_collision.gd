@@ -1,0 +1,71 @@
+extends VestTest
+
+const SAVE_PATH := "user://gdproto-base-collision-resource.tres"
+
+
+func test_colliding_field_names_round_trip_and_persist_across_both_base_classes():
+	var plain := BaseCollisionPlainColliding.new()
+	var plain_variant: Variant = plain
+	expect_equal(plain is ProtoMessage, true)
+	expect_equal(plain is RefCounted, true)
+	expect_equal(plain_variant is ProtoResourceMessage, false)
+	expect_equal(plain_variant is Resource, false)
+	plain.set_varint_value(9001)
+	plain.set_varint_value_2(9002)
+	plain.set_varint_size(8)
+	plain.set_decode_varint(true)
+	plain.set_scratch(0)
+
+	var decoded_plain := BaseCollisionPlainColliding.new()
+	expect_equal(decoded_plain.from_bytes(plain.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_plain.get_varint_value(), 9001)
+	expect_equal(decoded_plain.get_varint_value_2(), 9002)
+	expect_equal(decoded_plain.get_varint_size(), 8)
+	expect_equal(decoded_plain.get_decode_varint(), true)
+	expect_equal(decoded_plain.has_scratch(), true)
+	expect_equal(decoded_plain.get_scratch(), 0)
+
+	var text_decoded_plain := BaseCollisionPlainColliding.new()
+	expect_equal(text_decoded_plain.from_text(plain.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(text_decoded_plain.get_varint_value(), 9001)
+	expect_equal(text_decoded_plain.get_varint_value_2(), 9002)
+	expect_equal(text_decoded_plain.get_varint_size(), 8)
+	expect_equal(text_decoded_plain.get_decode_varint(), true)
+	expect_equal(text_decoded_plain.has_scratch(), true)
+	expect_equal(text_decoded_plain.get_scratch(), 0)
+
+	_remove_saved_resource()
+	var stored := BaseCollisionStoredColliding.new()
+	var stored_variant: Variant = stored
+	expect_equal(stored is ProtoResourceMessage, true)
+	expect_equal(stored is Resource, true)
+	expect_equal(stored_variant is ProtoMessage, false)
+	stored.set_varint_value(77)
+	stored.set_varint_size(4)
+	stored.set_decode_varint(true)
+	stored.set_count(0)
+
+	expect_equal(ResourceSaver.save(stored, SAVE_PATH), OK)
+	var loaded := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as BaseCollisionStoredColliding
+	expect_equal(loaded == null, false)
+	expect_equal(loaded is ProtoResourceMessage, true)
+	expect_equal(loaded is Resource, true)
+	expect_equal(loaded.get_varint_value(), 77)
+	expect_equal(loaded.get_varint_size(), 4)
+	expect_equal(loaded.get_decode_varint(), true)
+	expect_equal(loaded.get_choice_case(), BaseCollisionStoredColliding.ChoiceOneOf.COUNT)
+	expect_equal(loaded.has_count(), true)
+	expect_equal(loaded.get_count(), 0)
+	expect_equal(loaded.to_bytes(), stored.to_bytes())
+	expect_equal(loaded.to_text(), stored.to_text())
+	_remove_saved_resource()
+
+
+func _remove_saved_resource():
+	var absolute_path := ProjectSettings.globalize_path(SAVE_PATH)
+	if FileAccess.file_exists(SAVE_PATH):
+		DirAccess.remove_absolute(absolute_path)

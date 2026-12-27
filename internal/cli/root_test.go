@@ -176,7 +176,7 @@ func TestCLIWritesPerClassFilesToDirectory(t *testing.T) {
 	must := []string{
 		"ExamplePlayer.pb.gd", "ExamplePlayerPosition.pb.gd",
 		"ExampleGameState.pb.gd", "ExamplePlayerStatus.pb.gd",
-		"proto_core_utils.gd",
+		"proto_core_utils.gd", "proto_message.gd", "proto_resource_message.gd",
 	}
 	for _, name := range must {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
@@ -194,7 +194,7 @@ func TestCLIWritesPerClassFilesToDirectory(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", sidecar, got, want)
 		}
 	}
-	if !strings.Contains(errOut.String(), "wrote 10 files to") {
+	if !strings.Contains(errOut.String(), "wrote 14 files to") {
 		t.Errorf("missing progress line in stderr: %q", errOut.String())
 	}
 }
@@ -352,7 +352,13 @@ func TestCLIEmitTextFormatDisabledAndEnabled(t *testing.T) {
 			}
 			continue
 		}
-		if name == "proto_core_utils.gd" || name == "ExamplePlayerStatus.pb.gd" {
+		if name == "proto_core_utils.gd" ||
+			name == "proto_message.gd" ||
+			name == "proto_resource_message.gd" ||
+			name == "ExamplePlayerStatus.pb.gd" {
+			if !bytes.Equal(defaultBytes, disabledBytes) {
+				t.Errorf("%s changed with --emit_text_format=false", name)
+			}
 			continue
 		}
 		disabledText := string(disabledBytes)
@@ -366,6 +372,64 @@ func TestCLIEmitTextFormatDisabledAndEnabled(t *testing.T) {
 				t.Errorf("disabled %s missing %q", name, required)
 			}
 		}
+	}
+}
+
+func TestCLIOmitsRuntimeBaseClassesWhenNoMessagesAreGenerated(t *testing.T) {
+	work := t.TempDir()
+	enumOnlyPath := filepath.Join(work, "enums_only.proto")
+	enumOnlyProto := `syntax = "proto3";
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_ACTIVE = 1;
+}
+`
+	if err := os.WriteFile(enumOnlyPath, []byte(enumOnlyProto), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := filepath.Join(work, "out")
+	var out, errOut bytes.Buffer
+	if code := cli.Execute([]string{"-o", outDir, enumOnlyPath}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: stderr=%s", code, errOut.String())
+	}
+
+	for _, expected := range []string{"EnumsOnlyMode.pb.gd", "proto_core_utils.gd"} {
+		if _, err := os.Stat(filepath.Join(outDir, expected)); err != nil {
+			t.Errorf("missing %s: %v", expected, err)
+		}
+	}
+	for _, unexpected := range []string{
+		"proto_message.gd",
+		"proto_message.gd.uid",
+		"proto_resource_message.gd",
+		"proto_resource_message.gd.uid",
+	} {
+		if _, err := os.Stat(filepath.Join(outDir, unexpected)); !os.IsNotExist(err) {
+			t.Errorf("unexpected runtime base class file %s emitted for enum-only proto", unexpected)
+		}
+	}
+
+	protoEnumPath := filepath.Join(work, "proto.proto")
+	protoEnumSource := `syntax = "proto3";
+enum ResourceMessage {
+  RESOURCE_MESSAGE_UNSPECIFIED = 0;
+}
+`
+	if err := os.WriteFile(protoEnumPath, []byte(protoEnumSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	protoEnumOutDir := filepath.Join(work, "out-proto-enum")
+	out.Reset()
+	errOut.Reset()
+	if code := cli.Execute([]string{"-o", protoEnumOutDir, protoEnumPath}, &out, &errOut); code != 0 {
+		t.Fatalf("enum-only proto.proto failed with exit %d: stderr=%s", code, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(protoEnumOutDir, "ProtoResourceMessage.pb.gd")); err != nil {
+		t.Errorf("missing ProtoResourceMessage.pb.gd: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(protoEnumOutDir, "proto_resource_message.gd")); !os.IsNotExist(err) {
+		t.Errorf("unexpected proto_resource_message.gd emitted for enum-only proto.proto")
 	}
 }
 

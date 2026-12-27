@@ -191,7 +191,7 @@ func TestGenerateMessageClassShell(t *testing.T) {
 	playerOut := mustSource(t, *player)
 	for _, want := range []string{
 		"class_name ExamplePlayer",
-		"extends RefCounted",
+		"extends ProtoMessage",
 		`var _username: String = ""`,
 		"var _level: int = 0",
 		"var _inventory: Array[String] = []",
@@ -203,14 +203,14 @@ func TestGenerateMessageClassShell(t *testing.T) {
 			t.Errorf("ExamplePlayer missing fragment %q", want)
 		}
 	}
-	if strings.Contains(playerOut, "class Position extends RefCounted") {
+	if strings.Contains(playerOut, "class Position extends") {
 		t.Errorf("ExamplePlayer should not embed Position as a nested class:\n%s", playerOut)
 	}
 
 	positionOut := mustSource(t, *position)
 	for _, want := range []string{
 		"class_name ExamplePlayerPosition",
-		"extends RefCounted",
+		"extends ProtoMessage",
 		"var _x: float = 0.0",
 	} {
 		if !strings.Contains(positionOut, want) {
@@ -1360,7 +1360,7 @@ message Outer {
 	stored := findFile(files, "ResourceStored")
 	require.NotNil(t, stored, "missing ResourceStored; got %v", classNames(files))
 	got := mustSource(t, *stored)
-	assert.Contains(t, got, "extends Resource")
+	assert.Contains(t, got, "extends ProtoResourceMessage")
 	for _, declaration := range []string{
 		`@export_storage var _name: String = ""`,
 		`@export_storage var _path: String = ""`,
@@ -1392,13 +1392,13 @@ message Outer {
 	plain := findFile(files, "ResourcePlain")
 	require.NotNil(t, plain, "missing ResourcePlain; got %v", classNames(files))
 	plainSource := mustSource(t, *plain)
-	assert.Contains(t, plainSource, "extends RefCounted")
+	assert.Contains(t, plainSource, "extends ProtoMessage")
 	assert.NotContains(t, plainSource, "@export_storage")
 	assert.Contains(t, plainSource, "func set_name(value: String) -> void:")
 
 	nested := findFile(files, "ResourceOuterNestedStored")
 	require.NotNil(t, nested, "missing nested resource; got %v", classNames(files))
-	assert.Contains(t, mustSource(t, *nested), "extends Resource")
+	assert.Contains(t, mustSource(t, *nested), "extends ProtoResourceMessage")
 }
 
 func TestGenerateResourceOptionMustBeBoolean(t *testing.T) {

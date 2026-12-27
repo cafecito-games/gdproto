@@ -83,6 +83,8 @@ cp "$GODOT_PROJECT/project.godot" "$project_backup"
 vest_log=""
 no_text_project=""
 no_text_vest_log=""
+collision_project=""
+collision_vest_log=""
 strict_temp_dirs=()
 cleanup() {
     if [[ -f "$project_backup" ]]; then
@@ -97,6 +99,12 @@ cleanup() {
     fi
     if [[ -n "${no_text_project:-}" && -d "$no_text_project" ]]; then
         rm -rf "$no_text_project"
+    fi
+    if [[ -n "${collision_vest_log:-}" ]]; then
+        rm -f "$collision_vest_log"
+    fi
+    if [[ -n "${collision_project:-}" && -d "$collision_project" ]]; then
+        rm -rf "$collision_project"
     fi
     for dir in ${strict_temp_dirs[@]+"${strict_temp_dirs[@]}"}; do
         if [[ -n "$dir" && -d "$dir" ]]; then
@@ -275,6 +283,47 @@ if grep -E '^not ok ' "$no_text_vest_log" >/dev/null; then
 fi
 if ! grep -Fx 'ok 1 - res://tests/no_text/test_no_text_format.gd' "$no_text_vest_log" >/dev/null; then
     echo "error: disabled-profile Vest suite res://tests/no_text/test_no_text_format.gd did not run" >&2
+    exit 1
+fi
+
+# Third pass: single-invocation project exercising messages whose field names
+# collide with base-class varint state, under strict compile and Vest runtime
+# round-trip/persistence checks.
+collision_project="$(mktemp -d)"
+cp "$project_backup" "$collision_project/project.godot"
+cp -R "$GODOT_PROJECT/addons" "$collision_project/addons"
+mkdir -p "$collision_project/generated" "$collision_project/tests/collision"
+cp "$HERE/fixtures/collision_tests/test_base_collision.gd" "$collision_project/tests/collision/test_base_collision.gd"
+
+protoc \
+    --plugin=protoc-gen-gdscript="$PLUGIN" \
+    --gdscript_out="$collision_project/generated" \
+    -I "$HERE/fixtures/collision_proto" \
+    -I "$REPO_ROOT/proto" \
+    base_collision.proto
+
+run_strict_compile_gate "$collision_project/generated" "base_collision"
+
+awk '
+    /^\[debug\]$/ { skip = 1; next }
+    /^\[/ { skip = 0 }
+    skip != 1 { print }
+' "$project_backup" > "$collision_project/project.godot"
+rm -rf "$collision_project/.godot"
+"$GODOT" --headless --path "$collision_project" --import
+
+collision_vest_log="$(mktemp)"
+"$GODOT" --headless --path "$collision_project" \
+    -s addons/vest/cli/vest-cli.gd \
+    --vest-glob 'res://tests/**/test_*.gd' \
+    --vest-report-format tap 2>&1 | tee "$collision_vest_log"
+
+if grep -E '^not ok ' "$collision_vest_log" >/dev/null; then
+    echo "error: at least one base-collision Vest assertion failed" >&2
+    exit 1
+fi
+if ! grep -Fx 'ok 1 - res://tests/collision/test_base_collision.gd' "$collision_vest_log" >/dev/null; then
+    echo "error: base-collision Vest suite res://tests/collision/test_base_collision.gd did not run" >&2
     exit 1
 fi
 

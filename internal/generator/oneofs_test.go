@@ -476,7 +476,7 @@ message StoredCollide {
 `
 		files := generateFromSource(t, source, "stored_collide.proto")
 		rendered := mustSource(t, *findFile(files, "StoredCollideStoredCollide"))
-		assert.Contains(t, rendered, "extends Resource")
+		assert.Contains(t, rendered, "extends ProtoResourceMessage")
 		assert.Contains(t, rendered, `@export_storage var _select_choice: String = ""`)
 		assert.Contains(t, rendered, `@export_storage var _choice_storage: String = ""`)
 		assert.Contains(t, rendered, "@export_storage var _choice_storage_2: Variant = null")

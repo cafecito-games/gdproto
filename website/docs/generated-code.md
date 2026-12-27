@@ -6,13 +6,17 @@ description: Use generated message wrappers in Godot.
 # Generated GDScript
 
 `gdproto` emits **one `.pb.gd` file per top-level proto message or top-level
-enum**. Each file extends `RefCounted` and declares a top-level `class_name`,
-so the class is registered as a global identifier in Godot and can be used
-directly — no `preload` needed.
+enum**. Generated message classes extend `ProtoMessage` (`extends RefCounted`)
+— or `ProtoResourceMessage` (`extends Resource`) when opted in via
+`(gdproto.resource) = true` — while top-level enum wrapper classes extend
+`RefCounted`. Every file declares a top-level `class_name`, so the class is
+registered as a global identifier in Godot and can be used directly — no
+`preload` needed.
 
-Every generated wrapper depends on the sibling `proto_core_utils.gd`
-(registered globally as `ProtoCoreUtils`), so the runtime file must stay in
-the same output directory as the wrappers.
+Every generated wrapper depends on the sibling runtime scripts
+(`proto_core_utils.gd`, plus `proto_message.gd` and
+`proto_resource_message.gd` whenever at least one message is generated), so the
+runtime files must stay in the same output directory as the wrappers.
 
 Each generated script is accompanied by a `.uid` sidecar carrying its Godot
 resource identifier, and the output as a whole is written in a form that
@@ -175,14 +179,15 @@ message ItemDefinition {
 }
 ```
 
-The generated class extends `Resource`. Its field backing variables,
+The generated class extends `ProtoResourceMessage` (which itself extends
+`Resource`, so `is Resource` holds). Its field backing variables,
 optional-presence bits, and oneof case trackers use `@export_storage`, so they
 are saved without being displayed in the Inspector:
 
 ```gdscript
 class_name GameItemDefinition
 
-extends Resource
+extends ProtoResourceMessage
 
 @export_storage var _name: String = ""
 @export_storage var _level: int = 0
@@ -312,10 +317,11 @@ suppressed**; everything else gdkit's default lint configuration checks is
 satisfied outright. The directive has to be the first line because
 `max-public-methods` is reported against the class global scope there, and a
 `gdkit:disable` applies only from its own line to the end of the file.
-The sibling `proto_core_utils.gd` runtime carries no such directive, and needs
-none: it is a fixed file rather than one generated per message, so its length
-and its method and return counts do not grow with the schema, and it stays
-within every default limit on its own.
+The sibling runtime scripts (`proto_core_utils.gd`, `proto_message.gd`, and
+`proto_resource_message.gd`) carry no such directive, and need
+none: they are fixed runtime files rather than generated per message, so their length
+and their method and return counts do not grow with the schema, and they stay
+within every default limit on their own.
 
 
 ### `uid://` Sidecars

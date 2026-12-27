@@ -7,7 +7,10 @@ const BINARY_SAVE_PATH := "user://gdproto-resource-round-trip.res"
 func test_tres_round_trip_preserves_protobuf_state():
 	_remove_saved_resource()
 	var original := ResourceStoredMessage.new()
+	var original_variant: Variant = original
+	expect_equal(original is ProtoResourceMessage, true)
 	expect_equal(original is Resource, true)
+	expect_equal(original_variant is ProtoMessage, false)
 	original.set_name_pb("stored")
 	original.set_level(0)
 	original.set_payload(PackedByteArray([1, 2, 3]))
@@ -31,6 +34,8 @@ func test_tres_round_trip_preserves_protobuf_state():
 	var loaded := loaded_resource as ResourceStoredMessage
 	expect_equal(loaded == null, false)
 	expect_equal(loaded == original, false)
+	expect_equal(loaded is ProtoResourceMessage, true)
+	expect_equal(loaded is Resource, true)
 	expect_equal(loaded.get_name_pb(), "stored")
 	expect_equal(loaded.has_level(), true)
 	expect_equal(loaded.get_level(), 0)
@@ -40,8 +45,12 @@ func test_tres_round_trip_preserves_protobuf_state():
 	expect_equal(loaded.get_attributes()["attack"], 12)
 	expect_equal(loaded.get_ref_counted_child().get_value(), 7)
 	var ref_counted_child: Variant = loaded.get_ref_counted_child()
+	expect_equal(ref_counted_child is ProtoMessage, true)
+	expect_equal(ref_counted_child is RefCounted, true)
+	expect_equal(ref_counted_child is ProtoResourceMessage, false)
 	expect_equal(ref_counted_child is Resource, false)
 	expect_equal(loaded.get_resource_child().get_value(), 8)
+	expect_equal(loaded.get_resource_child() is ProtoResourceMessage, true)
 	expect_equal(loaded.get_resource_child() is Resource, true)
 	expect_equal(loaded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.COUNT)
 	expect_equal(loaded.get_count(), 0)
@@ -456,8 +465,147 @@ func test_all_oneof_categories_persist_across_tres_and_binary_res():
 	_remove_saved_resource()
 
 
+func test_binary_res_round_trip_preserves_backing_fields_and_oneof_discriminator():
+	_remove_saved_resource()
+	var original := ResourceStoredMessage.new()
+	original.set_name_pb("binary-res")
+	original.set_level(0)
+	original.set_payload(PackedByteArray([9, 8, 7]))
+	original.set_mode(ResourceResourceMode.ResourceMode.RESOURCE_MODE_ACTIVE)
+	original.add_tags("alpha")
+	original.add_attributes("defense", 25)
+	original.new_resource_child().set_value(19)
+	original.set_count(0)
+
+	expect_equal(ResourceSaver.save(original, BINARY_SAVE_PATH), OK)
+	var loaded := ResourceLoader.load(
+		BINARY_SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourceStoredMessage
+	expect_equal(loaded == null, false)
+	expect_equal(loaded is ProtoResourceMessage, true)
+	expect_equal(loaded is Resource, true)
+	expect_equal(loaded.get_name_pb(), "binary-res")
+	expect_equal(loaded.has_level(), true)
+	expect_equal(loaded.get_level(), 0)
+	expect_equal(loaded.get_payload(), PackedByteArray([9, 8, 7]))
+	expect_equal(loaded.get_mode(), ResourceResourceMode.ResourceMode.RESOURCE_MODE_ACTIVE)
+	expect_equal(loaded.get_tags(), ["alpha"] as Array[String])
+	expect_equal(loaded.get_attributes()["defense"], 25)
+	expect_equal(loaded.get_resource_child().get_value(), 19)
+	expect_equal(loaded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.COUNT)
+	expect_equal(loaded.has_count(), true)
+	expect_equal(loaded.get_count(), 0)
+	expect_equal(loaded.to_bytes(), original.to_bytes())
+	expect_equal(loaded.to_text(), original.to_text())
+	_remove_saved_resource()
+
+
+func test_empty_and_mixed_kind_nested_messages_preserve_type_hierarchy_and_round_trips():
+	_remove_saved_resource()
+
+	var empty_plain := ResourceEmptyPlainMessage.new()
+	var empty_plain_variant: Variant = empty_plain
+	expect_equal(empty_plain is ProtoMessage, true)
+	expect_equal(empty_plain is RefCounted, true)
+	expect_equal(empty_plain_variant is ProtoResourceMessage, false)
+	expect_equal(empty_plain_variant is Resource, false)
+	expect_equal(empty_plain.to_bytes(), PackedByteArray())
+	expect_equal(empty_plain.from_bytes(PackedByteArray()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(empty_plain.to_text(), "")
+	expect_equal(empty_plain.from_text(""), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(str(empty_plain), "EmptyPlainMessage {}")
+
+	var empty_resource := ResourceEmptyResourceMessage.new()
+	var empty_resource_variant: Variant = empty_resource
+	expect_equal(empty_resource is ProtoResourceMessage, true)
+	expect_equal(empty_resource is Resource, true)
+	expect_equal(empty_resource_variant is ProtoMessage, false)
+	expect_equal(empty_resource.to_bytes(), PackedByteArray())
+	expect_equal(empty_resource.from_bytes(PackedByteArray()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(ResourceSaver.save(empty_resource, SAVE_PATH), OK)
+	var loaded_empty := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourceEmptyResourceMessage
+	expect_equal(loaded_empty == null, false)
+	expect_equal(loaded_empty is ProtoResourceMessage, true)
+	expect_equal(loaded_empty is Resource, true)
+	_remove_saved_resource()
+
+	var plain_parent := ResourcePlainParentWithNestedResource.new()
+	var plain_parent_variant: Variant = plain_parent
+	expect_equal(plain_parent is ProtoMessage, true)
+	expect_equal(plain_parent is RefCounted, true)
+	expect_equal(plain_parent_variant is ProtoResourceMessage, false)
+	expect_equal(plain_parent_variant is Resource, false)
+	plain_parent.set_parent_id(44)
+	var nested_resource := plain_parent.new_child()
+	var nested_resource_variant: Variant = nested_resource
+	expect_equal(nested_resource is ProtoResourceMessage, true)
+	expect_equal(nested_resource is Resource, true)
+	expect_equal(nested_resource_variant is ProtoMessage, false)
+	nested_resource.set_label("nested-resource")
+	nested_resource.set_rank(0)
+
+	var decoded_plain_parent := ResourcePlainParentWithNestedResource.new()
+	expect_equal(decoded_plain_parent.from_bytes(plain_parent.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_plain_parent.get_parent_id(), 44)
+	expect_equal(decoded_plain_parent.get_child().get_label(), "nested-resource")
+	expect_equal(decoded_plain_parent.get_child().has_rank(), true)
+	expect_equal(decoded_plain_parent.get_child().get_rank(), 0)
+	expect_equal(decoded_plain_parent.get_child() is ProtoResourceMessage, true)
+
+	expect_equal(ResourceSaver.save(nested_resource, SAVE_PATH), OK)
+	var loaded_nested_resource := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourcePlainParentWithNestedResourceNestedResource
+	expect_equal(loaded_nested_resource == null, false)
+	expect_equal(loaded_nested_resource.get_label(), "nested-resource")
+	expect_equal(loaded_nested_resource.has_rank(), true)
+	expect_equal(loaded_nested_resource.get_rank(), 0)
+	_remove_saved_resource()
+
+	var resource_parent := ResourceResourceParentWithNestedPlain.new()
+	var resource_parent_variant: Variant = resource_parent
+	expect_equal(resource_parent is ProtoResourceMessage, true)
+	expect_equal(resource_parent is Resource, true)
+	expect_equal(resource_parent_variant is ProtoMessage, false)
+	resource_parent.set_title("parent-resource")
+	var nested_plain := resource_parent.new_child()
+	var nested_plain_variant: Variant = nested_plain
+	expect_equal(nested_plain is ProtoMessage, true)
+	expect_equal(nested_plain is RefCounted, true)
+	expect_equal(nested_plain_variant is ProtoResourceMessage, false)
+	expect_equal(nested_plain_variant is Resource, false)
+	nested_plain.set_note("nested-plain")
+	nested_plain.set_step(3)
+
+	var text_decoded_resource_parent := ResourceResourceParentWithNestedPlain.new()
+	expect_equal(text_decoded_resource_parent.from_text(resource_parent.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(text_decoded_resource_parent.get_title(), "parent-resource")
+	expect_equal(text_decoded_resource_parent.get_child().get_note(), "nested-plain")
+	expect_equal(text_decoded_resource_parent.get_child().get_step(), 3)
+	expect_equal(text_decoded_resource_parent.get_child() is ProtoMessage, true)
+
+	expect_equal(ResourceSaver.save(resource_parent, SAVE_PATH), OK)
+	var loaded_resource_parent := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourceResourceParentWithNestedPlain
+	expect_equal(loaded_resource_parent == null, false)
+	expect_equal(loaded_resource_parent is ProtoResourceMessage, true)
+	expect_equal(loaded_resource_parent.get_title(), "parent-resource")
+	_remove_saved_resource()
+
+
 func _remove_saved_resource():
-	for path in [SAVE_PATH, BINARY_SAVE_PATH]:
-		var absolute_path := ProjectSettings.globalize_path(path)
-		if FileAccess.file_exists(path):
+	for save_path in [SAVE_PATH, BINARY_SAVE_PATH]:
+		var absolute_path := ProjectSettings.globalize_path(save_path)
+		if FileAccess.file_exists(save_path):
 			DirAccess.remove_absolute(absolute_path)
