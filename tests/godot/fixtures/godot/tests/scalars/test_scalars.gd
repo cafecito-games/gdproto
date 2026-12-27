@@ -112,3 +112,84 @@ func test_bytes_text_format_preserves_empty_and_non_utf8_behavior():
 	expect_equal(decoded_multi.from_text(multi.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
 	expect_equal(decoded_multi.get_first_bytes(), "alpha".to_utf8_buffer())
 	expect_equal(decoded_multi.get_second_bytes(), "beta".to_utf8_buffer())
+
+
+func test_varint_edge_cases_and_truncation_errors():
+	# 10-byte negative varints round-trip cleanly through base-class instance state.
+	var negative_message := ScalarsAllScalars.new()
+	negative_message.set_v_int32(-1)
+	negative_message.set_v_int64(-9223372036854775808)
+	var decoded_negative := ScalarsAllScalars.new()
+	expect_equal(decoded_negative.from_bytes(negative_message.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_negative.get_v_int32(), -1)
+	expect_equal(decoded_negative.get_v_int64(), -9223372036854775808)
+
+	# Truncated field tag -> VARINT_NOT_FOUND.
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(PackedByteArray([0x80])),
+		ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND,
+	)
+
+	# Truncated scalar varint value -> VARINT_NOT_FOUND.
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(PackedByteArray([0x08, 0x80, 0x80])),
+		ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND,
+	)
+
+	# Overlong 11-byte varint -> VARINT_NOT_FOUND.
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(
+			PackedByteArray([0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01])
+		),
+		ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND,
+	)
+
+	# Truncated length prefix on v_string (field 14, wire type 2 => 0x72) -> LENGTH_DELIMITED_SIZE_NOT_FOUND.
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(PackedByteArray([0x72, 0x80])),
+		ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND,
+	)
+
+	# Short length-delimited payload -> LENGTH_DELIMITED_SIZE_MISMATCH.
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(PackedByteArray([0x72, 0x04, 0x61])),
+		ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH,
+	)
+
+	# Truncated packed repeated length prefix on packed_ints (field 16, wire type 2 => 0x82, 0x01).
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(PackedByteArray([0x82, 0x01, 0x80])),
+		ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND,
+	)
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(PackedByteArray([0x82, 0x01, 0x01, 0x80])),
+		ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND,
+	)
+
+	# Unknown varint (field 99, wire type 0 => 0x98, 0x06) and unknown length-delimited
+	# (field 99, wire type 2 => 0x9a, 0x06) skip cleanly and preserve trailing fields.
+	var with_unknowns := PackedByteArray([
+		0x98, 0x06, 0xac, 0x02,
+		0x9a, 0x06, 0x02, 0xde, 0xad,
+		0x08, 0x2a,
+	])
+	var decoded_unknowns := ScalarsAllScalars.new()
+	expect_equal(decoded_unknowns.from_bytes(with_unknowns), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(decoded_unknowns.get_v_int32(), 42)
+
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(PackedByteArray([0x98, 0x06, 0x80])),
+		ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND,
+	)
+	expect_equal(
+		ScalarsAllScalars.new().from_bytes(PackedByteArray([0x9a, 0x06, 0x80])),
+		ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND,
+	)
+
+	# Public static ProtoCoreUtils.decode_varint stays backward-compatible.
+	var legacy_ok: Dictionary[String, int] = ProtoCoreUtils.decode_varint(PackedByteArray([0xac, 0x02]), 0)
+	expect_equal(legacy_ok["value"], 300)
+	expect_equal(legacy_ok["size"], 2)
+	var legacy_error: Dictionary[String, int] = ProtoCoreUtils.decode_varint(PackedByteArray([0x80]), 0)
+	expect_equal(legacy_error["value"], 0)
+	expect_equal(legacy_error["size"], -1)

@@ -121,6 +121,8 @@ var (
 	_ Expression = Dictionary{}
 	_ Expression = TypeCast{}
 	_ Expression = TernaryOp{}
+	_ Expression = Parenthesized{}
+	_ Expression = HexLiteral{}
 
 	_ Statement = DocString{}
 	_ Statement = Comment{}
@@ -876,5 +878,16 @@ func TestClassDefinitionEmitsLeadingCommentAboveClassName(t *testing.T) {
 	}
 	if lines[1] != "class_name Thing" {
 		t.Errorf("line 2 = %q, want the class_name directive", lines[1])
+	}
+}
+
+func TestParenthesizedAndHexLiteral(t *testing.T) {
+	expression := BinaryOp{
+		Left:  Paren(BinaryOp{Left: V("current_byte"), Op: "&", Right: Hex(0x7f)}),
+		Op:    "<<",
+		Right: V("shift"),
+	}
+	if got, want := expression.ToGDScript(0), "(current_byte & 0x7f) << shift"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

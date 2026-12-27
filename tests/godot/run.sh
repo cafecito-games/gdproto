@@ -286,9 +286,10 @@ if ! grep -Fx 'ok 1 - res://tests/no_text/test_no_text_format.gd' "$no_text_vest
     exit 1
 fi
 
-# Third pass: single-invocation project exercising messages whose field names
-# collide with base-class varint state, under strict compile and Vest runtime
-# round-trip/persistence checks.
+# Third pass: two-invocation project exercising messages whose field names
+# collide with base-class varint state alongside a separate well-known-type
+# invocation writing into the same output directory, under strict compile and
+# Vest runtime round-trip/persistence checks.
 collision_project="$(mktemp -d)"
 cp "$project_backup" "$collision_project/project.godot"
 cp -R "$GODOT_PROJECT/addons" "$collision_project/addons"
@@ -299,8 +300,16 @@ protoc \
     --plugin=protoc-gen-gdscript="$PLUGIN" \
     --gdscript_out="$collision_project/generated" \
     -I "$HERE/fixtures/collision_proto" \
+    -I "$PROTO_ROOT" \
     -I "$REPO_ROOT/proto" \
     base_collision.proto
+
+protoc \
+    --plugin=protoc-gen-gdscript="$PLUGIN" \
+    --gdscript_out="$collision_project/generated" \
+    -I "$PROTO_ROOT" \
+    -I "$REPO_ROOT/proto" \
+    google/protobuf/timestamp.proto
 
 run_strict_compile_gate "$collision_project/generated" "base_collision"
 

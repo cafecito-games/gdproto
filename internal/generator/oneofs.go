@@ -132,12 +132,10 @@ var fromBytesOneofMessageEnclosingLocals = []string{
 	"data",
 	"field_number",
 	"length",
-	"length_result",
 	"msg_data",
 	"msg_result",
 	"offset",
 	"tag",
-	"tag_result",
 	"wire_type",
 }
 

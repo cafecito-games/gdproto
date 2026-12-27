@@ -688,6 +688,67 @@ enum ResourceMessage {
 	})
 }
 
+func TestRunTwoPassGenerationWithCollidingApplicationFieldsEmitsIdenticalBaseClasses(t *testing.T) {
+	sources := map[string]string{
+		"google/protobuf/timestamp.proto": `syntax = "proto3";
+package google.protobuf;
+message Timestamp {
+  int64 seconds = 1;
+  int32 nanos = 2;
+}`,
+		"app.proto": `syntax = "proto3";
+import "google/protobuf/timestamp.proto";
+message Event {
+  int64 varint_value = 1;
+  int32 varint_size = 2;
+  bool decode_varint = 3;
+  int64 gdproto_varint_value = 4;
+  int32 gdproto_varint_size = 5;
+  bool gdproto_decode_varint = 6;
+  google.protobuf.Timestamp occurred_at = 7;
+}`,
+	}
+
+	firstPass := runPluginRequest(t, buildRequestFromDescriptorSet(t, []string{"app.proto"}, sources))
+	secondPass := runPluginRequest(t, buildRequestFromDescriptorSet(t, []string{"google/protobuf/timestamp.proto"}, map[string]string{
+		"google/protobuf/timestamp.proto": sources["google/protobuf/timestamp.proto"],
+	}))
+
+	firstContents := map[string]string{}
+	for _, file := range firstPass.File {
+		firstContents[file.GetName()] = file.GetContent()
+	}
+	secondContents := map[string]string{}
+	for _, file := range secondPass.File {
+		secondContents[file.GetName()] = file.GetContent()
+	}
+
+	for _, runtimeFile := range []string{
+		generator.ProtoMessageFilename,
+		generator.ProtoResourceMessageFilename,
+		generator.ProtoCoreUtilsFilename,
+	} {
+		if firstContents[runtimeFile] == "" || secondContents[runtimeFile] == "" {
+			t.Fatalf("missing %s in plugin responses", runtimeFile)
+		}
+		if firstContents[runtimeFile] != secondContents[runtimeFile] {
+			t.Fatalf("%s differs across separate plugin passes:\n--- pass 1 ---\n%s\n--- pass 2 ---\n%s",
+				runtimeFile, firstContents[runtimeFile], secondContents[runtimeFile])
+		}
+	}
+
+	appWrapper := firstContents["AppEvent.pb.gd"]
+	if !strings.Contains(appWrapper, "var _varint_value: int = 0") {
+		t.Fatalf("expected unmangled _varint_value field in AppEvent.pb.gd:\n%s", appWrapper)
+	}
+	if !strings.Contains(appWrapper, "var _gdproto_varint_value: int = 0") {
+		t.Fatalf("expected original _gdproto_varint_value field in AppEvent.pb.gd:\n%s", appWrapper)
+	}
+	if !strings.Contains(appWrapper, "if not gdproto_decode_varint(data, offset):") {
+		t.Fatalf("expected invariant gdproto_decode_varint call in AppEvent.pb.gd:\n%s", appWrapper)
+	}
+}
+
 func equalStringSlices(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

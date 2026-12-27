@@ -10,7 +10,6 @@ import (
 	"github.com/cafecito-games/gdkit/project"
 	gdkituid "github.com/cafecito-games/gdkit/uid"
 
-	"github.com/cafecito-games/gdproto/internal/gdast"
 	"github.com/cafecito-games/gdproto/internal/generator"
 	"github.com/cafecito-games/gdproto/internal/lexer"
 	"github.com/cafecito-games/gdproto/internal/parser"
@@ -310,57 +309,17 @@ message CollidingPacket {
   int64 varint_value_2 = 2;
   int32 varint_size = 3;
   bool decode_varint = 4;
+  int64 gdproto_varint_value = 5;
+  int64 gdproto_varint_value_2 = 6;
+  int32 gdproto_varint_size = 7;
+  bool gdproto_decode_varint = 8;
 }
 message StoredCollidingPacket {
   option (gdproto.resource) = true;
   int64 varint_value = 1;
+  int64 gdproto_varint_value = 2;
 }
 `
-	specs := []generator.BaseClassMemberSpec{
-		{
-			PreferredName: "_varint_value",
-			Build: func(names generator.BaseClassNames) gdast.Node {
-				return gdast.VarDeclaration{
-					Name:         names.Resolve("_varint_value"),
-					TypeHint:     "int",
-					InitialValue: gdast.Lit(0),
-				}
-			},
-		},
-		{
-			PreferredName: "_varint_size",
-			Build: func(names generator.BaseClassNames) gdast.Node {
-				return gdast.VarDeclaration{
-					Name:         names.Resolve("_varint_size"),
-					TypeHint:     "int",
-					InitialValue: gdast.Lit(0),
-				}
-			},
-		},
-		{
-			PreferredName: "_decode_varint",
-			Build: func(names generator.BaseClassNames) gdast.Node {
-				return gdast.Function{
-					Name: names.Resolve("_decode_varint"),
-					Parameters: []gdast.Parameter{
-						{Name: "data", TypeHint: "PackedByteArray"},
-						{Name: "offset", TypeHint: "int"},
-					},
-					ReturnType: "bool",
-					Body: []gdast.Statement{
-						gdast.IfStatement{
-							Condition: gdast.Ge(gdast.V("offset"), gdast.Call(gdast.Attr(gdast.V("data"), "size"))),
-							Body:      []gdast.Statement{gdast.Ret(gdast.Lit(false))},
-						},
-						gdast.Assign(names.Resolve("_varint_value"), gdast.RawExpression{Code: "data[offset]"}),
-						gdast.Assign(names.Resolve("_varint_size"), gdast.Lit(1)),
-						gdast.Ret(gdast.Lit(true)),
-					},
-				}
-			},
-		},
-	}
-
 	tokens, err := lexer.Tokenize(schema, "colliding.proto")
 	if err != nil {
 		t.Fatalf("tokenize: %v", err)
@@ -370,19 +329,12 @@ message StoredCollidingPacket {
 		t.Fatalf("parse: %v", err)
 	}
 
-	files, _, err := generator.GenerateWithBaseClassSpecs(
-		file,
-		"colliding.proto",
-		nil,
-		generator.DefaultOptions(),
-		specs,
-	)
+	files, err := generator.Generate(file, "colliding.proto", nil)
 	if err != nil {
 		t.Fatalf("generate messages: %v", err)
 	}
-	baseClasses, err := generator.GenerateRuntimeBaseClassesWithSpecs(
+	baseClasses, err := generator.GenerateRuntimeBaseClasses(
 		[]generator.FileEntry{{File: file, Filename: "colliding.proto"}},
-		specs,
 	)
 	if err != nil {
 		t.Fatalf("generate base classes: %v", err)

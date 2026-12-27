@@ -222,6 +222,9 @@ func (g *generator) fixedMessageDeclarationNamespace(
 	for _, property := range reservedBaseProperties {
 		used[property] = true
 	}
+	for _, baseMember := range g.baseClassNames.allocatedIdentifiers() {
+		used[baseMember] = true
+	}
 	if resource {
 		for nativeMethod := range resourceNativeMethods {
 			used[nativeMethod] = true
@@ -307,6 +310,70 @@ func (g *generator) allocateMessageNames(
 	resource bool,
 	accessors accessorNames,
 ) {
+	for _, nestedEnum := range message.NestedEnums {
+		if g.baseClassNames.Contains(nestedEnum.Name) {
+			g.recordError(fmt.Errorf(
+				"nested enum %q in message %q conflicts with reserved runtime base-class member; rename the enum",
+				nestedEnum.Name, message.Name,
+			))
+		}
+	}
+	for _, field := range message.Fields {
+		if !requiresRelocatedSetBackingVar(message, resource, field.Name) && g.baseClassNames.Contains("_"+field.Name) {
+			g.recordError(fmt.Errorf(
+				"field %q in message %q generates backing member _%s, which conflicts with reserved runtime base-class member; rename the field",
+				field.Name, message.Name, field.Name,
+			))
+		}
+	}
+	for _, mapField := range message.Maps {
+		if !requiresRelocatedSetBackingVar(message, resource, mapField.Name) && g.baseClassNames.Contains("_"+mapField.Name) {
+			g.recordError(fmt.Errorf(
+				"map field %q in message %q generates backing member _%s, which conflicts with reserved runtime base-class member; rename the field",
+				mapField.Name, message.Name, mapField.Name,
+			))
+		}
+	}
+	if resource {
+		for _, oneof := range message.Oneofs {
+			for _, field := range oneof.Fields {
+				if g.baseClassNames.Contains("_" + field.Name) {
+					g.recordError(fmt.Errorf(
+						"oneof field %q in Resource message %q requires legacy property _%s, which conflicts with reserved runtime base-class member; rename the field",
+						field.Name, message.Name, field.Name,
+					))
+				}
+			}
+		}
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Name != "" && g.baseClassNames.Contains(oneofEnumName(oneof.Name)) {
+			g.recordError(fmt.Errorf(
+				"oneof %q in message %q generates enum %s, which conflicts with reserved runtime base-class member; rename the oneof",
+				oneof.Name, message.Name, oneofEnumName(oneof.Name),
+			))
+		}
+	}
+	for _, preferred := range g.preferredAccessorNames(message) {
+		accessor := accessors.get(preferred)
+		if g.baseClassNames.Contains(accessor) {
+			g.recordError(fmt.Errorf(
+				"accessor %s() in message %q conflicts with reserved runtime base-class member; rename the field",
+				accessor, message.Name,
+			))
+		}
+	}
+	for _, field := range g.collectEnumFields(message) {
+		for _, helper := range []string{"_get_enum_name_" + field.Name, "_parse_enum_value_" + field.Name} {
+			if g.baseClassNames.Contains(helper) {
+				g.recordError(fmt.Errorf(
+					"enum helper %s() in message %q conflicts with reserved runtime base-class member; rename the field",
+					helper, message.Name,
+				))
+			}
+		}
+	}
+
 	used := g.fixedMessageDeclarationNamespace(message, resource, accessors)
 
 	// On Resource messages, legacy `.tres`/`.res` files written before single-slot

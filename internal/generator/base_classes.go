@@ -20,6 +20,10 @@ const (
 	ProtoMessageClassName         = "ProtoMessage"
 	ProtoResourceMessageFilename  = "proto_resource_message.gd"
 	ProtoResourceMessageClassName = "ProtoResourceMessage"
+
+	baseClassVarintValueName  = "gdproto_varint_value"
+	baseClassVarintSizeName   = "gdproto_varint_size"
+	baseClassDecodeVarintName = "gdproto_decode_varint"
 )
 
 // reservedCoreRuntimeClassNames lists global GDScript class_name identifiers
@@ -62,8 +66,6 @@ var reservedGeneratedMethodLocals = []string{
 	"entry_name_result",
 	"entry_offset",
 	"entry_tag",
-	"entry_tag_result",
-	"entry_wire_type",
 	"enum_name",
 	"enum_result",
 	"enum_value",
@@ -83,9 +85,7 @@ var reservedGeneratedMethodLocals = []string{
 	"key",
 	"key_data",
 	"key_msg_data",
-	"len_result",
 	"length",
-	"length_result",
 	"map_key",
 	"map_value",
 	"msg_data",
@@ -100,20 +100,15 @@ var reservedGeneratedMethodLocals = []string{
 	"next_case",
 	"num_result",
 	"offset",
-	"packed_end",
 	"parse_result",
 	"parts",
 	"pos",
 	"property",
 	"result",
-	"skip_len",
-	"skip_length_result",
-	"skip_result",
 	"str_data",
 	"str_len",
 	"str_result",
 	"tag",
-	"tag_result",
 	"text",
 	"text_value",
 	"value",
@@ -123,8 +118,110 @@ var reservedGeneratedMethodLocals = []string{
 }
 
 // defaultBaseClassMemberSpecs holds the shared instance members and helpers
-// emitted on ProtoMessage and ProtoResourceMessage by default.
-var defaultBaseClassMemberSpecs []BaseClassMemberSpec
+// emitted on ProtoMessage and ProtoResourceMessage by default. Their spellings
+// are pinned (Fixed: true) outside the leading-underscore `_*` generated field
+// storage namespace so separate protoc / buf / gdproto invocations targeting
+// the same output directory always emit byte-identical runtime base classes
+// without relocating any generated `_<field>` Resource property or blocking
+// legacy oneof `_<arm>` restoration through `_set`. The varint scratch fields
+// intentionally omit @export and @export_storage annotations so ResourceSaver
+// never serializes transient decode state into .tres/.res files.
+var defaultBaseClassMemberSpecs = []BaseClassMemberSpec{
+	{
+		PreferredName: baseClassVarintValueName,
+		Fixed:         true,
+		Build: func(names BaseClassNames) gdast.Node {
+			return gdast.VarDeclaration{
+				Name:         names.Resolve(baseClassVarintValueName),
+				TypeHint:     "int",
+				InitialValue: gdast.Lit(0),
+			}
+		},
+	},
+	{
+		PreferredName: baseClassVarintSizeName,
+		Fixed:         true,
+		Build: func(names BaseClassNames) gdast.Node {
+			return gdast.VarDeclaration{
+				Name:         names.Resolve(baseClassVarintSizeName),
+				TypeHint:     "int",
+				InitialValue: gdast.Lit(0),
+			}
+		},
+	},
+	{
+		PreferredName: baseClassDecodeVarintName,
+		Fixed:         true,
+		Build:         buildBaseClassDecodeVarint,
+	},
+}
+
+func buildBaseClassDecodeVarint(names BaseClassNames) gdast.Node {
+	varintValue := names.Resolve(baseClassVarintValueName)
+	varintSize := names.Resolve(baseClassVarintSizeName)
+	decodeVarint := names.Resolve(baseClassDecodeVarintName)
+
+	return gdast.Function{
+		Name: decodeVarint,
+		Parameters: []gdast.Parameter{
+			{Name: "data", TypeHint: "PackedByteArray"},
+			{Name: "offset", TypeHint: "int"},
+		},
+		ReturnType: "bool",
+		Body: []gdast.Statement{
+			gdast.Var("result", "int", gdast.Lit(0)),
+			gdast.Var("shift", "int", gdast.Lit(0)),
+			gdast.Var("size", "int", gdast.Lit(0)),
+			gdast.EmptyLine{},
+			gdast.WhileStatement{
+				Condition: gdast.Lt(
+					gdast.Add(gdast.V("offset"), gdast.V("size")),
+					gdast.Call(gdast.Attr(gdast.V("data"), "size")),
+				),
+				Body: []gdast.Statement{
+					gdast.Var(
+						"current_byte",
+						"int",
+						gdast.Subscript{
+							Object: gdast.V("data"),
+							Key:    gdast.Add(gdast.V("offset"), gdast.V("size")),
+						},
+					),
+					gdast.Assign(
+						"result",
+						gdast.BinaryOp{
+							Left:  gdast.Paren(gdast.BinaryOp{Left: gdast.V("current_byte"), Op: "&", Right: gdast.Hex(0x7f)}),
+							Op:    "<<",
+							Right: gdast.V("shift"),
+						},
+						"|=",
+					),
+					gdast.Assign("size", gdast.Lit(1), "+="),
+					gdast.IfStatement{
+						Condition: gdast.Eq(
+							gdast.Paren(gdast.BinaryOp{Left: gdast.V("current_byte"), Op: "&", Right: gdast.Hex(0x80)}),
+							gdast.Lit(0),
+						),
+						Body: []gdast.Statement{
+							gdast.Assign(varintValue, gdast.V("result")),
+							gdast.Assign(varintSize, gdast.V("size")),
+							gdast.Ret(gdast.Lit(true)),
+						},
+					},
+					gdast.Assign("shift", gdast.Lit(7), "+="),
+					gdast.IfStatement{
+						Condition: gdast.Gt(gdast.V("shift"), gdast.Lit(63)),
+						Body:      []gdast.Statement{gdast.BreakStatement{}},
+					},
+				},
+			},
+			gdast.EmptyLine{},
+			gdast.Assign(varintValue, gdast.Lit(0)),
+			gdast.Assign(varintSize, gdast.Lit(-1)),
+			gdast.Ret(gdast.Lit(false)),
+		},
+	}
+}
 
 // HasMessages reports whether at least one proto file declares a message.
 // Runtime base classes are emitted if and only if at least one message is
@@ -148,10 +245,10 @@ func hasMessagesInEntries(entries []FileEntry) bool {
 }
 
 // BaseClassNames maps each preferred base-class member or method identifier to
-// the collision-free identifier allocated against the complete generated
-// message declaration namespace.
+// the identifier allocated for ProtoMessage and ProtoResourceMessage.
 type BaseClassNames struct {
-	allocated map[string]string
+	allocated    map[string]string
+	allocatedSet map[string]struct{}
 }
 
 // Resolve returns the allocated identifier for preferred, or preferred
@@ -163,8 +260,16 @@ func (names BaseClassNames) Resolve(preferred string) string {
 	return preferred
 }
 
+// Contains reports whether identifier is claimed by an allocated base-class
+// member or method.
+func (names BaseClassNames) Contains(identifier string) bool {
+	_, ok := names.allocatedSet[identifier]
+	return ok
+}
+
 // allocatedIdentifiers returns all allocated base-class identifiers in sorted
-// order so per-message local allocators can avoid shadowing them.
+// order so per-message member and local allocators can avoid colliding with or
+// shadowing them.
 func (names BaseClassNames) allocatedIdentifiers() []string {
 	if len(names.allocated) == 0 {
 		return nil
@@ -178,27 +283,31 @@ func (names BaseClassNames) allocatedIdentifiers() []string {
 }
 
 // BaseClassMemberSpec describes one member variable or method to emit on both
-// ProtoMessage and ProtoResourceMessage. Build receives the resolved
-// BaseClassNames table so method bodies can reference sibling base-class
-// members by their allocated names when mangled.
+// ProtoMessage and ProtoResourceMessage. When Fixed is true, PreferredName is
+// emitted verbatim across every generation request so multi-pass builds sharing
+// an output directory never overwrite runtime base classes with incompatible
+// identifiers. When Fixed is false, Build receives the schema-resolved
+// BaseClassNames table so method bodies can reference mangled sibling members.
 type BaseClassMemberSpec struct {
 	PreferredName string
+	Fixed         bool
 	Build         func(names BaseClassNames) gdast.Node
 }
 
 // AllocateBaseClassNames resolves the default base-class member and method
-// identifiers against the complete declaration namespace of entries.
+// identifiers.
 func AllocateBaseClassNames(entries []FileEntry) (BaseClassNames, error) {
 	return AllocateBaseClassNamesWithSpecs(entries, defaultBaseClassMemberSpecs)
 }
 
 // AllocateBaseClassNamesWithSpecs deterministically allocates each spec's
-// identifier against the union of generated message declarations across
-// entries. Every preferred base-class name is reserved before any suffix is
-// chosen, matching allocateAccessorNames in resources.go so a mangled member
-// cannot steal another spec's preferred name.
+// identifier. Fixed specs claim their PreferredName verbatim across all
+// requests; non-fixed specs resolve against the union of generated message
+// declarations across entries, reserving every preferred base-class name before
+// choosing any suffix.
 func AllocateBaseClassNamesWithSpecs(entries []FileEntry, specs []BaseClassMemberSpec) (BaseClassNames, error) {
 	reserved := make(map[string]struct{}, len(specs))
+	hasDynamicSpec := false
 	for _, spec := range specs {
 		if spec.PreferredName == "" {
 			return BaseClassNames{}, fmt.Errorf("base class member spec has an empty preferred name")
@@ -207,33 +316,51 @@ func AllocateBaseClassNamesWithSpecs(entries []FileEntry, specs []BaseClassMembe
 			return BaseClassNames{}, fmt.Errorf("duplicate base class member spec %q", spec.PreferredName)
 		}
 		reserved[spec.PreferredName] = struct{}{}
+		if !spec.Fixed {
+			hasDynamicSpec = true
+		}
 	}
 	if len(specs) == 0 {
 		return BaseClassNames{}, nil
 	}
 
-	used := collectSchemaDeclarationNamespace(entries)
-
 	allocatedSet := make(map[string]struct{}, len(specs))
 	resolved := make(map[string]string, len(specs))
 	for _, spec := range specs {
-		preferred := spec.PreferredName
-		candidate := preferred
-		if used[candidate] {
-			for suffix := 2; ; suffix++ {
-				candidate = preferred + "_" + strconv.Itoa(suffix)
-				_, reservedCollision := reserved[candidate]
-				_, allocatedCollision := allocatedSet[candidate]
-				if !used[candidate] && !reservedCollision && !allocatedCollision {
-					break
-				}
-			}
+		if !spec.Fixed {
+			continue
 		}
-		allocatedSet[candidate] = struct{}{}
-		resolved[preferred] = candidate
+		allocatedSet[spec.PreferredName] = struct{}{}
+		resolved[spec.PreferredName] = spec.PreferredName
 	}
 
-	return BaseClassNames{allocated: resolved}, nil
+	if hasDynamicSpec {
+		used := collectSchemaDeclarationNamespace(entries)
+		for _, spec := range specs {
+			if spec.Fixed {
+				continue
+			}
+			preferred := spec.PreferredName
+			candidate := preferred
+			if used[candidate] {
+				for suffix := 2; ; suffix++ {
+					candidate = preferred + "_" + strconv.Itoa(suffix)
+					_, reservedCollision := reserved[candidate]
+					_, allocatedCollision := allocatedSet[candidate]
+					if !used[candidate] && !reservedCollision && !allocatedCollision {
+						break
+					}
+				}
+			}
+			allocatedSet[candidate] = struct{}{}
+			resolved[preferred] = candidate
+		}
+	}
+
+	return BaseClassNames{
+		allocated:    resolved,
+		allocatedSet: allocatedSet,
+	}, nil
 }
 
 // GenerateRuntimeBaseClasses builds the shared ProtoMessage and
