@@ -77,7 +77,12 @@ func sortedNativeMethods() []string {
 // The body is assembled as a single gdast.RawStatement because the per-field
 // snippets are highly templated and byte-identity to the upstream Python
 // generator is the primary correctness criterion for this method.
-func (g *generator) generateFromText(m *ast.Message, bytesLocals map[*ast.Field]string) gdast.Function {
+func (g *generator) generateFromText(
+	m *ast.Message,
+	oneofHelpers map[*ast.Oneof]string,
+	declarationNamespace map[string]bool,
+	bytesLocals map[*ast.Field]string,
+) gdast.Function {
 	if isEmptyMessage(m) {
 		return gdast.Function{
 			Name:       "from_text",
@@ -114,11 +119,12 @@ func (g *generator) generateFromText(m *ast.Message, bytesLocals map[*ast.Field]
 
 	// Field cases (declaration order: regular fields, oneof fields, map fields).
 	for _, f := range m.Fields {
-		b.WriteString(g.fromTextFieldCase(f, "", bytesLocals))
+		b.WriteString(g.fromTextFieldCase(f, nil, bytesLocals))
 	}
 	for _, oneof := range m.Oneofs {
 		for _, f := range oneof.Fields {
-			b.WriteString(g.fromTextFieldCase(f, oneof.Name, bytesLocals))
+			transition := newOneofTransition(oneof, f, oneofHelpers, declarationNamespace)
+			b.WriteString(g.fromTextFieldCase(f, transition, bytesLocals))
 		}
 	}
 	for _, mf := range m.Maps {
@@ -162,7 +168,11 @@ func (g *generator) generateFromText(m *ast.Message, bytesLocals map[*ast.Field]
 // fromTextFieldCase emits the `match` case for a single field. Indentation is
 // relative to the function body root (two tabs lead each line, since the case
 // body lives inside `match` inside `while`).
-func (g *generator) fromTextFieldCase(f *ast.Field, oneofGroup string, bytesLocals map[*ast.Field]string) string {
+func (g *generator) fromTextFieldCase(
+	f *ast.Field,
+	transition *oneofTransition,
+	bytesLocals map[*ast.Field]string,
+) string {
 	var b strings.Builder
 	b.WriteString("\t\t\"" + f.Name + "\":\n")
 	b.WriteString("\t\t\t# Parse colon\n")
@@ -175,30 +185,30 @@ func (g *generator) fromTextFieldCase(f *ast.Field, oneofGroup string, bytesLoca
 	case f.Repeated && isMessageType(f):
 		b.WriteString(g.fromTextRepeatedMessageBody(f))
 	case f.Repeated && f.FieldType == "string":
-		b.WriteString(fromTextStringBody(f, oneofGroup, true))
+		b.WriteString(fromTextStringBody(f, nil, true))
 	case f.Repeated:
 		// Generic repeated scalar fallback (numbers).
-		b.WriteString(fromTextScalarBody(f, oneofGroup, true))
+		b.WriteString(fromTextScalarBody(f, nil, true))
 	case f.FieldType == "string":
-		b.WriteString(fromTextStringBody(f, oneofGroup, false))
+		b.WriteString(fromTextStringBody(f, transition, false))
 	case f.FieldType == "bytes":
 		localValueName, ok := bytesLocals[f]
 		if !ok || localValueName == "" {
 			g.recordError(fmt.Errorf("field %q in %s: missing allocated from_text local name", f.Name, g.sourceName))
 			return ""
 		}
-		b.WriteString(fromTextBytesBody(f, oneofGroup, localValueName))
+		b.WriteString(fromTextBytesBody(f, transition, localValueName))
 	case f.FieldType == "float" || f.FieldType == "double":
-		b.WriteString(fromTextFloatBody(f, oneofGroup))
+		b.WriteString(fromTextFloatBody(f, transition))
 	case f.FieldType == "bool":
-		b.WriteString(fromTextBoolBody(f, oneofGroup))
+		b.WriteString(fromTextBoolBody(f, transition))
 	case isEnumType(f):
-		b.WriteString(fromTextEnumBody(f, oneofGroup, g.renderedFieldType(f)))
+		b.WriteString(fromTextEnumBody(f, transition, g.renderedFieldType(f)))
 	case isMessageType(f):
-		b.WriteString(g.fromTextMessageBody(f, oneofGroup))
+		b.WriteString(g.fromTextMessageBody(f, transition))
 	default:
 		// Integer-like scalars: int32, int64, uint*, sint*, fixed*.
-		b.WriteString(fromTextScalarBody(f, oneofGroup, false))
+		b.WriteString(fromTextScalarBody(f, transition, false))
 	}
 	if tracksScalarPresence(f) {
 		b.WriteString("\t\t\t" + g.presenceVar(f) + " = true\n")
@@ -217,14 +227,7 @@ func isMessageType(f *ast.Field) bool {
 	return !f.IsEnum
 }
 
-func oneofAssignment(oneofGroup, fieldName string) string {
-	if oneofGroup == "" {
-		return ""
-	}
-	return "\t\t\t" + oneofTrackingVar(oneofGroup) + " = " + oneofEnumQualified(oneofGroup, fieldName) + "\n"
-}
-
-func fromTextStringBody(f *ast.Field, oneofGroup string, repeated bool) string {
+func fromTextStringBody(f *ast.Field, transition *oneofTransition, repeated bool) string {
 	var b strings.Builder
 	b.WriteString("\t\t\tvar str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(text, pos)\n")
 	b.WriteString("\t\t\tif \"error\" in str_result:\n")
@@ -232,9 +235,9 @@ func fromTextStringBody(f *ast.Field, oneofGroup string, repeated bool) string {
 	if repeated {
 		b.WriteString("\t\t\t_" + f.Name + ".append(str_result[\"value\"])\n")
 	} else {
+		b.WriteString(transition.line("\t\t\t"))
 		b.WriteString("\t\t\t_" + f.Name + " = str_result[\"value\"]\n")
 	}
-	b.WriteString(oneofAssignment(oneofGroup, f.Name))
 	b.WriteString("\t\t\tpos = str_result[\"pos\"]\n")
 	return b.String()
 }
@@ -245,19 +248,19 @@ func fromTextStringBody(f *ast.Field, oneofGroup string, repeated bool) string {
 // ASCII/UTF-8 payloads; non-UTF-8 byte sequences won't survive intact, but the
 // generated script still compiles, which is what kept us from generating it as
 // a scalar number assignment.
-func fromTextBytesBody(f *ast.Field, oneofGroup, localValueName string) string {
+func fromTextBytesBody(f *ast.Field, transition *oneofTransition, localValueName string) string {
 	var b strings.Builder
 	b.WriteString("\t\t\tvar str_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_string_literal(text, pos)\n")
 	b.WriteString("\t\t\tif \"error\" in str_result:\n")
 	b.WriteString("\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
+	b.WriteString(transition.line("\t\t\t"))
 	b.WriteString("\t\t\tvar " + localValueName + ": String = str_result[\"value\"]\n")
 	b.WriteString("\t\t\t_" + f.Name + " = " + localValueName + ".to_utf8_buffer()\n")
-	b.WriteString(oneofAssignment(oneofGroup, f.Name))
 	b.WriteString("\t\t\tpos = str_result[\"pos\"]\n")
 	return b.String()
 }
 
-func fromTextScalarBody(f *ast.Field, oneofGroup string, repeated bool) string {
+func fromTextScalarBody(f *ast.Field, transition *oneofTransition, repeated bool) string {
 	var b strings.Builder
 	b.WriteString("\t\t\tvar num_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(text, pos)\n")
 	b.WriteString("\t\t\tif num_result.has_error():\n")
@@ -265,14 +268,14 @@ func fromTextScalarBody(f *ast.Field, oneofGroup string, repeated bool) string {
 	if repeated {
 		b.WriteString("\t\t\t_" + f.Name + ".append(num_result.int_value)\n")
 	} else {
+		b.WriteString(transition.line("\t\t\t"))
 		b.WriteString("\t\t\t_" + f.Name + " = num_result.int_value\n")
 	}
-	b.WriteString(oneofAssignment(oneofGroup, f.Name))
 	b.WriteString("\t\t\tpos = num_result.pos\n")
 	return b.String()
 }
 
-func fromTextFloatBody(f *ast.Field, oneofGroup string) string {
+func fromTextFloatBody(f *ast.Field, transition *oneofTransition) string {
 	var b strings.Builder
 	b.WriteString("\t\t\tvar float_result: ProtoCoreUtils.NumberParseResult\n")
 	b.WriteString("\t\t\t# Check for special values or identifiers\n")
@@ -294,24 +297,24 @@ func fromTextFloatBody(f *ast.Field, oneofGroup string) string {
 	b.WriteString("\t\t\t\tfloat_result = ProtoCoreUtils.parse_number(text, pos)\n")
 	b.WriteString("\t\t\tif float_result.has_error():\n")
 	b.WriteString("\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
+	b.WriteString(transition.line("\t\t\t"))
 	b.WriteString("\t\t\t_" + f.Name + " = float_result.float_value\n")
-	b.WriteString(oneofAssignment(oneofGroup, f.Name))
 	b.WriteString("\t\t\tpos = float_result.pos\n")
 	return b.String()
 }
 
-func fromTextBoolBody(f *ast.Field, oneofGroup string) string {
+func fromTextBoolBody(f *ast.Field, transition *oneofTransition) string {
 	var b strings.Builder
 	b.WriteString("\t\t\tvar id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(text, pos)\n")
 	b.WriteString("\t\t\tif \"error\" in id_result:\n")
 	b.WriteString("\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
+	b.WriteString(transition.line("\t\t\t"))
 	b.WriteString("\t\t\t_" + f.Name + " = id_result[\"value\"] == \"true\"\n")
-	b.WriteString(oneofAssignment(oneofGroup, f.Name))
 	b.WriteString("\t\t\tpos = id_result[\"pos\"]\n")
 	return b.String()
 }
 
-func fromTextEnumBody(f *ast.Field, oneofGroup, enumType string) string {
+func fromTextEnumBody(f *ast.Field, transition *oneofTransition, enumType string) string {
 	var b strings.Builder
 	b.WriteString("\t\t\t# Parse enum value (name or number)\n")
 	b.WriteString("\t\t\tif pos < text.length() and not text[pos].is_valid_int() and text[pos] != \"-\":\n")
@@ -320,28 +323,21 @@ func fromTextEnumBody(f *ast.Field, oneofGroup, enumType string) string {
 	b.WriteString("\t\t\t\tif \"error\" not in enum_result:\n")
 	b.WriteString("\t\t\t\t\tvar enum_name: String = enum_result[\"value\"]\n")
 	b.WriteString("\t\t\t\t\tvar enum_value: int = _parse_enum_value_" + f.Name + "(enum_name)\n")
+	b.WriteString(transition.line("\t\t\t\t\t"))
 	b.WriteString("\t\t\t\t\t_" + f.Name + " = enum_value as " + enumType + "\n")
-	b.WriteString(oneofAssignmentExtraIndent(oneofGroup, f.Name, "\t\t\t\t\t"))
 	b.WriteString("\t\t\t\t\tpos = enum_result[\"pos\"]\n")
 	b.WriteString("\t\t\telse:\n")
 	b.WriteString("\t\t\t\t# Parse as number\n")
 	b.WriteString("\t\t\t\tvar enum_result: ProtoCoreUtils.NumberParseResult = ProtoCoreUtils.parse_number(text, pos)\n")
 	b.WriteString("\t\t\t\tif enum_result.has_error():\n")
 	b.WriteString("\t\t\t\t\treturn ProtoCoreUtils.ProtobufError.UNDEFINED_STATE\n")
+	b.WriteString(transition.line("\t\t\t\t"))
 	b.WriteString("\t\t\t\t_" + f.Name + " = enum_result.int_value as " + enumType + "\n")
-	b.WriteString(oneofAssignmentExtraIndent(oneofGroup, f.Name, "\t\t\t\t"))
 	b.WriteString("\t\t\t\tpos = enum_result.pos\n")
 	return b.String()
 }
 
-func oneofAssignmentExtraIndent(oneofGroup, fieldName, indent string) string {
-	if oneofGroup == "" {
-		return ""
-	}
-	return indent + oneofTrackingVar(oneofGroup) + " = " + oneofEnumQualified(oneofGroup, fieldName) + "\n"
-}
-
-func (g *generator) fromTextMessageBody(f *ast.Field, oneofGroup string) string {
+func (g *generator) fromTextMessageBody(f *ast.Field, transition *oneofTransition) string {
 	messageType := g.renderedFieldType(f)
 	var b strings.Builder
 	b.WriteString("\t\t\t# Parse message\n")
@@ -364,11 +360,20 @@ func (g *generator) fromTextMessageBody(f *ast.Field, oneofGroup string) string 
 	b.WriteString("\t\t\t\tvar msg_text: String = text.substr(msg_start, pos - msg_start)\n")
 	b.WriteString("\t\t\t\tpos = pos + 1  # Skip closing brace\n")
 	b.WriteString("\n")
+	if transition != nil {
+		localName := transition.fromTextMessageLocal
+		b.WriteString("\t\t\t\tvar " + localName + ": " + messageType + " = " + messageType + ".new()\n")
+		b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = " + localName + ".from_text(msg_text)\n")
+		b.WriteString("\t\t\t\tif parse_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:\n")
+		b.WriteString("\t\t\t\t\treturn parse_result\n")
+		b.WriteString(transition.line("\t\t\t\t"))
+		b.WriteString("\t\t\t\t_" + f.Name + " = " + localName + "\n")
+		return b.String()
+	}
 	b.WriteString("\t\t\t\t_" + f.Name + " = " + messageType + ".new()\n")
 	b.WriteString("\t\t\t\tvar parse_result: ProtoCoreUtils.ProtobufError = _" + f.Name + ".from_text(msg_text)\n")
 	b.WriteString("\t\t\t\tif parse_result != ProtoCoreUtils.ProtobufError.NO_ERRORS:\n")
 	b.WriteString("\t\t\t\t\treturn parse_result\n")
-	b.WriteString(oneofAssignmentExtraIndent(oneofGroup, f.Name, "\t\t\t\t"))
 	return b.String()
 }
 

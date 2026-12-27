@@ -283,6 +283,7 @@ func TestGenerateAccessorBodies(t *testing.T) {
 		"func get_stats() -> Dictionary[String, int]:\n\treturn _stats",
 		"func _select_contact(next_case: ContactOneOf) -> void:\n\tif _oneof_contact == next_case:\n\t\treturn\n\t_email = \"\"\n\t_oneof_contact = next_case",
 		"func set_email(value: String) -> void:\n\t_select_contact(ContactOneOf.EMAIL)\n\t_email = value",
+		"func get_email() -> String:\n\tif _oneof_contact == ContactOneOf.EMAIL:\n\t\treturn _email\n\treturn \"\"",
 		"func has_email() -> bool:\n\treturn _oneof_contact == ContactOneOf.EMAIL",
 	} {
 		if !strings.Contains(out, want) {

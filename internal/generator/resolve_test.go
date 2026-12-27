@@ -377,8 +377,10 @@ message Outer {
 		"a oneof field must bind to the nested message\n%s", got)
 	assert.Contains(t, got, "func set_one(value: ShadowOuterMode)",
 		"a oneof message field's setter must take the bound message class\n%s", got)
-	assert.Contains(t, got, "_one = ShadowOuterMode.new()",
+	assert.Contains(t, got, "var msg_item: ShadowOuterMode = ShadowOuterMode.new()",
 		"a oneof message field must be constructed, not assigned an enum value\n%s", got)
+	assert.Contains(t, got, "_select_choice(ChoiceOneOf.ONE)\n\t\t\t\t_one = msg_item",
+		"a oneof message field decode must transition the oneof before assigning\n%s", got)
 	assert.NotContains(t, got, "ShadowMode",
 		"neither reference may resolve to the file-scope enum wrapper\n%s", got)
 	assert.NotContains(t, got, "= 0 as ShadowOuterMode",

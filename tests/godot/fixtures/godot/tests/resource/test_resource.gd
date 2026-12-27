@@ -49,47 +49,113 @@ func test_tres_round_trip_preserves_protobuf_state():
 	_remove_saved_resource()
 
 
-func test_tres_reload_case_transition_clears_stale_oneof_arm():
+func test_decode_into_reused_resource_omits_inactive_arm_from_tres_and_preserves_merge_semantics():
 	_remove_saved_resource()
-	# Populate stale multi-arm state via binary decode, save to .tres, reload,
-	# then verify switching oneof cases clears the stale arm.
-	var with_count := ResourceStoredMessage.new()
-	with_count.set_count(42)
-	var with_label := ResourceStoredMessage.new()
-	with_label.set_label("stale-label")
+	var receiver := ResourceStoredMessage.new()
+	receiver.set_name_pb("retained-name")
+	receiver.set_level(0)
+	receiver.add_tags("first")
+	receiver.add_attributes("strength", 10)
+	receiver.set_count(42)
 
-	var combined := PackedByteArray()
-	combined.append_array(with_count.to_bytes())
-	combined.append_array(with_label.to_bytes())
+	# Decode an incoming message that replaces the oneof arm (`label`), appends a
+	# repeated tag, and merges a map entry while omitting `name` and `level`.
+	var incoming := ResourceStoredMessage.new()
+	incoming.add_tags("second")
+	incoming.add_attributes("agility", 15)
+	incoming.set_label("hello")
 
-	var original := ResourceStoredMessage.new()
-	expect_equal(original.from_bytes(combined), ProtoCoreUtils.ProtobufError.NO_ERRORS)
-	expect_equal(original.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.LABEL)
-	expect_equal(original.get_count(), 42)
-	expect_equal(original.get_label(), "stale-label")
+	expect_equal(receiver.from_bytes(incoming.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(receiver.get_name_pb(), "retained-name")
+	expect_equal(receiver.has_level(), true)
+	expect_equal(receiver.get_level(), 0)
+	expect_equal(receiver.get_tags(), ["first", "second"] as Array[String])
+	expect_equal(receiver.get_attributes()["strength"], 10)
+	expect_equal(receiver.get_attributes()["agility"], 15)
+	expect_equal(receiver.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.LABEL)
+	expect_equal(receiver.has_label(), true)
+	expect_equal(receiver.get_label(), "hello")
+	expect_equal(receiver.has_count(), false)
+	expect_equal(receiver.get_count(), 0)
 
-	expect_equal(ResourceSaver.save(original, SAVE_PATH), OK)
-	var loaded_resource := ResourceLoader.load(
+	expect_equal(ResourceSaver.save(receiver, SAVE_PATH), OK)
+	var saved_tres := FileAccess.get_file_as_string(SAVE_PATH)
+	expect_equal(saved_tres.contains("_count"), false)
+	expect_equal(saved_tres.contains("_label = \"hello\""), true)
+
+	var loaded := ResourceLoader.load(
 		SAVE_PATH,
 		"",
 		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourceStoredMessage
+	expect_equal(loaded == null, false)
+	expect_equal(loaded.get_name_pb(), "retained-name")
+	expect_equal(loaded.has_level(), true)
+	expect_equal(loaded.get_level(), 0)
+	expect_equal(loaded.get_tags(), ["first", "second"] as Array[String])
+	expect_equal(loaded.get_attributes()["strength"], 10)
+	expect_equal(loaded.get_attributes()["agility"], 15)
+	expect_equal(loaded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.LABEL)
+	expect_equal(loaded.has_label(), true)
+	expect_equal(loaded.get_label(), "hello")
+	expect_equal(loaded.has_count(), false)
+	expect_equal(loaded.get_count(), 0)
+
+	# Decoding an update whose oneof is absent preserves the active oneof arm
+	# alongside non-oneof merge semantics.
+	var non_oneof_update := ResourceStoredMessage.new()
+	non_oneof_update.add_tags("third")
+	expect_equal(loaded.from_text(non_oneof_update.to_text()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
+	expect_equal(loaded.get_tags(), ["first", "second", "third"] as Array[String])
+	expect_equal(loaded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.LABEL)
+	expect_equal(loaded.has_label(), true)
+	expect_equal(loaded.get_label(), "hello")
+	expect_equal(loaded.has_count(), false)
+	expect_equal(loaded.get_count(), 0)
+	_remove_saved_resource()
+
+
+func test_tres_carrying_legacy_stale_oneof_arm_exposes_only_active_arm():
+	_remove_saved_resource()
+	var original := ResourceStoredMessage.new()
+	original.set_label("stale-label")
+	expect_equal(ResourceSaver.save(original, SAVE_PATH), OK)
+
+	# Simulate a .tres written by an older build that persisted a non-default
+	# inactive `_count = 42` alongside `_label = "stale-label"` and `_oneof_choice = 2`.
+	var clean_tres := FileAccess.get_file_as_string(SAVE_PATH)
+	var legacy_tres := clean_tres.replace(
+		"_label = \"stale-label\"",
+		"_count = 42\n_label = \"stale-label\"",
 	)
-	var loaded := loaded_resource as ResourceStoredMessage
+	expect_equal(legacy_tres.contains("_count = 42"), true)
+	var writer := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	expect_equal(writer == null, false)
+	writer.store_string(legacy_tres)
+	writer.close()
+
+	var loaded := ResourceLoader.load(
+		SAVE_PATH,
+		"",
+		ResourceLoader.CACHE_MODE_IGNORE,
+	) as ResourceStoredMessage
 	expect_equal(loaded == null, false)
 	expect_equal(loaded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.LABEL)
-	expect_equal(loaded.get_count(), 42)
+	expect_equal(loaded.has_label(), true)
 	expect_equal(loaded.get_label(), "stale-label")
+	expect_equal(loaded.has_count(), false)
+	expect_equal(loaded.get_count(), 0)
+	expect_equal(loaded.to_bytes(), original.to_bytes())
+	expect_equal(loaded.to_text(), original.to_text())
+	expect_equal(str(loaded).contains("42"), false)
+	expect_equal(str(loaded).contains("label: stale-label"), true)
 
 	loaded.set_count(7)
 	expect_equal(loaded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.COUNT)
+	expect_equal(loaded.has_count(), true)
 	expect_equal(loaded.get_count(), 7)
+	expect_equal(loaded.has_label(), false)
 	expect_equal(loaded.get_label(), "")
-
-	var decoded := ResourceStoredMessage.new()
-	expect_equal(decoded.from_bytes(loaded.to_bytes()), ProtoCoreUtils.ProtobufError.NO_ERRORS)
-	expect_equal(decoded.get_choice_case(), ResourceStoredMessage.ChoiceOneOf.COUNT)
-	expect_equal(decoded.get_count(), 7)
-	expect_equal(decoded.get_label(), "")
 	_remove_saved_resource()
 
 
