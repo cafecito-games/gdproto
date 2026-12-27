@@ -169,13 +169,15 @@ message Sample {
 			"var _gdproto_decode_varint: bool = false\n",
 			"func set_gdproto_varint_value(value: int) -> void:\n\t_gdproto_varint_value = value",
 			"func get_gdproto_varint_value() -> int:\n\treturn _gdproto_varint_value",
+			"if tag < 0x80:\n",
 			"if not gdproto_decode_varint(data, offset, end):",
-			"var tag: int = gdproto_varint_value",
+			"tag = gdproto_varint_value",
 			"offset += gdproto_varint_size",
-			"_varint_value = gdproto_varint_value",
-			"_gdproto_varint_value = gdproto_varint_value",
-			"_gdproto_varint_size = gdproto_varint_value",
-			"_gdproto_decode_varint = gdproto_varint_value != 0",
+			"raw_byte = gdproto_varint_value",
+			"_varint_value = raw_byte",
+			"_gdproto_varint_value = raw_byte",
+			"_gdproto_varint_size = raw_byte",
+			"_gdproto_decode_varint = raw_byte != 0",
 		} {
 			assert.Contains(t, sampleSource, want)
 		}

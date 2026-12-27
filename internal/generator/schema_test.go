@@ -237,12 +237,16 @@ message CollidingMapPacket {
 	require.NotNil(t, packet)
 	rendered := mustSource(t, *packet)
 
-	toBytesBody := extractFunctionBody(t, rendered, "func to_bytes() -> PackedByteArray:")
+	toBytesDelegation := extractFunctionBody(t, rendered, "func to_bytes() -> PackedByteArray:")
+	assert.Contains(t, toBytesDelegation, "\t_to_bytes_into(result)\n\treturn result")
+
+	toBytesBody := extractFunctionBody(t, rendered, "func _to_bytes_into(result: PackedByteArray) -> void:")
 	assert.NotContains(t, toBytesBody, "ProtoCoreUtils.encode_varint(")
 	assert.NotContains(t, toBytesBody, "var entry: PackedByteArray")
 	assert.NotContains(t, toBytesBody, "var str_data:")
 	assert.NotContains(t, toBytesBody, "var msg_data:")
 	assert.NotContains(t, toBytesBody, "var entry_offset:")
+	assert.NotContains(t, toBytesBody, ".to_bytes()")
 
 	for _, want := range []string{
 		"ProtoCoreUtils.append_bool_field(result, 8, _flag)",
@@ -257,7 +261,7 @@ message CollidingMapPacket {
 		"ProtoCoreUtils.append_bytes_field(result, 130, _payload)",
 		"var entry_offset_2: int = ProtoCoreUtils.begin_length_delimited(result, 138)",
 		"ProtoCoreUtils.append_varint_field(result, 8, key)",
-		"if value != null:\n\t\t\tProtoCoreUtils.append_bytes_field(result, 18, value.to_bytes())",
+		"if value != null:\n\t\t\tvar msg_offset: int = ProtoCoreUtils.begin_length_delimited(result, 18)\n\t\t\tvalue._to_bytes_into(result)\n\t\t\tProtoCoreUtils.end_length_delimited(result, msg_offset)",
 		"ProtoCoreUtils.end_length_delimited(result, entry_offset_2)",
 	} {
 		assert.Contains(t, toBytesBody, want)

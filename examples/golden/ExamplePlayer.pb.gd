@@ -176,6 +176,11 @@ func _parse_enum_value_status(name: String) -> int:
 func to_bytes() -> PackedByteArray:
 	"""Serialize message to bytes."""
 	var result: PackedByteArray = PackedByteArray()
+	_to_bytes_into(result)
+	return result
+
+
+func _to_bytes_into(result: PackedByteArray) -> void:
 	# Field username
 	if _username != "":
 		ProtoCoreUtils.append_string_field(result, 10, _username)
@@ -193,7 +198,9 @@ func to_bytes() -> PackedByteArray:
 		ProtoCoreUtils.append_string_field(result, 42, item)
 	# Field position
 	if _position != null:
-		ProtoCoreUtils.append_bytes_field(result, 58, _position.to_bytes())
+		var msg_offset: int = ProtoCoreUtils.begin_length_delimited(result, 58)
+		_position._to_bytes_into(result)
+		ProtoCoreUtils.end_length_delimited(result, msg_offset)
 	# Oneof group contact
 	match _oneof_contact:
 		ContactOneOf.EMAIL:
@@ -218,7 +225,6 @@ func to_bytes() -> PackedByteArray:
 		ProtoCoreUtils.append_string_field(result, 10, key)
 		ProtoCoreUtils.append_varint_field(result, 16, value)
 		ProtoCoreUtils.end_length_delimited(result, entry_offset)
-	return result
 
 
 func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
@@ -231,56 +237,99 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 
 	while offset < end:
 		# Read field tag
-		if not gdproto_decode_varint(data, offset, end):
-			return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-		var tag: int = gdproto_varint_value
-		offset += gdproto_varint_size
+		var tag: int = data[offset]
+		if tag < 0x80:
+			offset += 1
+		else:
+			if not gdproto_decode_varint(data, offset, end):
+				return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+			tag = gdproto_varint_value
+			offset += gdproto_varint_size
 
 		match tag >> 3:
 			1:
 				# Field username
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_username = ProtoCoreUtils.decode_string(data, offset, length)
 				offset += length
 			2:
 				# Field level
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-				_level = gdproto_varint_value
-				offset += gdproto_varint_size
+				var raw_byte: int = data[offset]
+				if raw_byte < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+					raw_byte = gdproto_varint_value
+					offset += gdproto_varint_size
+				_level = raw_byte
 			3:
 				# Field experience
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-				_experience = gdproto_varint_value
-				offset += gdproto_varint_size
+				var raw_byte: int = data[offset]
+				if raw_byte < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+					raw_byte = gdproto_varint_value
+					offset += gdproto_varint_size
+				_experience = raw_byte
 			4:
 				# Field status
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-				_status = gdproto_varint_value as ExamplePlayerStatus.PlayerStatus
-				offset += gdproto_varint_size
+				var raw_byte: int = data[offset]
+				if raw_byte < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+					raw_byte = gdproto_varint_value
+					offset += gdproto_varint_size
+				_status = raw_byte as ExamplePlayerStatus.PlayerStatus
 			5:
 				# Field inventory
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_inventory.append(ProtoCoreUtils.decode_string(data, offset, length))
 				offset += length
 			7:
 				# Field position
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_position = ExamplePlayerPosition.new()
@@ -294,10 +343,16 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				offset += length
 			6:
 				# Map field stats
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 
@@ -308,36 +363,60 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				var map_value: int = 0
 
 				while entry_offset < entry_end:
-					if not gdproto_decode_varint(data, entry_offset, entry_end):
-						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-					entry_offset += gdproto_varint_size
+					var entry_tag: int = data[entry_offset]
+					if entry_tag < 0x80:
+						entry_offset += 1
+					else:
+						if not gdproto_decode_varint(data, entry_offset, entry_end):
+							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+						entry_tag = gdproto_varint_value
+						entry_offset += gdproto_varint_size
 
-					match gdproto_varint_value >> 3:
+					match entry_tag >> 3:
 						1:
 							# Entry key
-							if not gdproto_decode_varint(data, entry_offset, entry_end):
+							if entry_offset >= entry_end:
 								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-							entry_offset += gdproto_varint_size
-							var str_len: int = gdproto_varint_value
+							var str_len: int = data[entry_offset]
+							if str_len < 0x80:
+								entry_offset += 1
+							else:
+								if not gdproto_decode_varint(data, entry_offset, entry_end):
+									return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+								str_len = gdproto_varint_value
+								entry_offset += gdproto_varint_size
 							if str_len < 0 or str_len > entry_end - entry_offset:
 								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 							map_key = ProtoCoreUtils.decode_string(data, entry_offset, str_len)
 							entry_offset += str_len
 						2:
 							# Entry value
-							if not gdproto_decode_varint(data, entry_offset, entry_end):
+							if entry_offset >= entry_end:
 								return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-							map_value = gdproto_varint_value
-							entry_offset += gdproto_varint_size
+							var raw_byte: int = data[entry_offset]
+							if raw_byte < 0x80:
+								entry_offset += 1
+							else:
+								if not gdproto_decode_varint(data, entry_offset, entry_end):
+									return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+								raw_byte = gdproto_varint_value
+								entry_offset += gdproto_varint_size
+							map_value = raw_byte
 
 				_stats[map_key] = map_value
 				offset += length
 			10:
 				# Map field status_effects
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 
@@ -351,36 +430,60 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				)
 
 				while entry_offset < entry_end:
-					if not gdproto_decode_varint(data, entry_offset, entry_end):
-						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-					entry_offset += gdproto_varint_size
+					var entry_tag: int = data[entry_offset]
+					if entry_tag < 0x80:
+						entry_offset += 1
+					else:
+						if not gdproto_decode_varint(data, entry_offset, entry_end):
+							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+						entry_tag = gdproto_varint_value
+						entry_offset += gdproto_varint_size
 
-					match gdproto_varint_value >> 3:
+					match entry_tag >> 3:
 						1:
 							# Entry key
-							if not gdproto_decode_varint(data, entry_offset, entry_end):
+							if entry_offset >= entry_end:
 								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-							entry_offset += gdproto_varint_size
-							var str_len: int = gdproto_varint_value
+							var str_len: int = data[entry_offset]
+							if str_len < 0x80:
+								entry_offset += 1
+							else:
+								if not gdproto_decode_varint(data, entry_offset, entry_end):
+									return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+								str_len = gdproto_varint_value
+								entry_offset += gdproto_varint_size
 							if str_len < 0 or str_len > entry_end - entry_offset:
 								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 							map_key = ProtoCoreUtils.decode_string(data, entry_offset, str_len)
 							entry_offset += str_len
 						2:
 							# Entry value
-							if not gdproto_decode_varint(data, entry_offset, entry_end):
+							if entry_offset >= entry_end:
 								return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-							map_value = gdproto_varint_value as ExamplePlayerStatus.PlayerStatus
-							entry_offset += gdproto_varint_size
+							var raw_byte: int = data[entry_offset]
+							if raw_byte < 0x80:
+								entry_offset += 1
+							else:
+								if not gdproto_decode_varint(data, entry_offset, entry_end):
+									return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+								raw_byte = gdproto_varint_value
+								entry_offset += gdproto_varint_size
+							map_value = raw_byte as ExamplePlayerStatus.PlayerStatus
 
 				_status_effects[map_key] = map_value
 				offset += length
 			8:
 				# Field email
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_select_contact(ContactOneOf.EMAIL)
@@ -388,10 +491,16 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				offset += length
 			9:
 				# Field discord
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_select_contact(ContactOneOf.DISCORD)
@@ -401,20 +510,30 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				# Skip unknown field
 				match tag & 0x7:
 					0:  # Varint
-						if not gdproto_decode_varint(data, offset, end):
-							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-						offset += gdproto_varint_size
+						if offset < end and data[offset] < 0x80:
+							offset += 1
+						else:
+							if not gdproto_decode_varint(data, offset, end):
+								return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+							offset += gdproto_varint_size
 					1:  # Fixed64
 						if offset + 8 > end:
 							return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
 						offset += 8
 					2:  # Length-delimited
-						if not gdproto_decode_varint(data, offset, end):
+						if offset >= end:
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-						offset += gdproto_varint_size
-						if gdproto_varint_value < 0 or gdproto_varint_value > end - offset:
+						var length: int = data[offset]
+						if length < 0x80:
+							offset += 1
+						else:
+							if not gdproto_decode_varint(data, offset, end):
+								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+							length = gdproto_varint_value
+							offset += gdproto_varint_size
+						if length < 0 or length > end - offset:
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
-						offset += gdproto_varint_value
+						offset += length
 					5:  # Fixed32
 						if offset + 4 > end:
 							return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
@@ -472,26 +591,32 @@ func to_text(indent_level: int = 0) -> String:
 			) + '"\n'
 
 	# Map field stats
-	for key: String in _stats:
-		var value: int = _stats[key]
-		result += indent + "stats {\n"
-		var inner_indent: String = "\t".repeat(indent_level + 1)
+	if not _stats.is_empty():
+		var inner_indent: String = indent + "\t"
+		for key: String in _stats:
+			var value: int = _stats[key]
+			result += indent + "stats {\n"
 
-		result += inner_indent + 'key: "' + ProtoCoreUtils.escape_string_text_format(key) + '"\n'
-		result += inner_indent + "value: " + str(value) + "\n"
+			result += inner_indent + 'key: "' + ProtoCoreUtils.escape_string_text_format(
+					key
+			) + '"\n'
+			result += inner_indent + "value: " + str(value) + "\n"
 
-		result += indent + "}\n"
+			result += indent + "}\n"
 
 	# Map field status_effects
-	for key: String in _status_effects:
-		var value: ExamplePlayerStatus.PlayerStatus = _status_effects[key]
-		result += indent + "status_effects {\n"
-		var inner_indent: String = "\t".repeat(indent_level + 1)
+	if not _status_effects.is_empty():
+		var inner_indent: String = indent + "\t"
+		for key: String in _status_effects:
+			var value: ExamplePlayerStatus.PlayerStatus = _status_effects[key]
+			result += indent + "status_effects {\n"
 
-		result += inner_indent + 'key: "' + ProtoCoreUtils.escape_string_text_format(key) + '"\n'
-		result += inner_indent + "value: " + str(value) + "\n"
+			result += inner_indent + 'key: "' + ProtoCoreUtils.escape_string_text_format(
+					key
+			) + '"\n'
+			result += inner_indent + "value: " + str(value) + "\n"
 
-		result += indent + "}\n"
+			result += indent + "}\n"
 
 	return result
 
@@ -521,7 +646,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 		match field_name:
 			"username":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -535,7 +660,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = str_result["pos"]
 			"level":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -549,7 +674,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = num_result.pos
 			"experience":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -563,12 +688,16 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = num_result.pos
 			"status":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
 				# Parse enum value (name or number)
-				if pos < text.length() and not text[pos].is_valid_int() and text[pos] != "-":
+				if (
+						pos < text.length()
+						and (text.unicode_at(pos) < 0x30 or text.unicode_at(pos) > 0x39)
+						and text.unicode_at(pos) != 0x2d
+				):
 					# Parse as identifier (enum name)
 					var enum_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(
 							text,
@@ -591,7 +720,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 					pos = enum_result.pos
 			"inventory":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -605,29 +734,18 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = str_result["pos"]
 			"position":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
 				# Parse message
-				if pos < text.length() and text[pos] == "{":
+				if pos < text.length() and text.unicode_at(pos) == 0x7b:
 					pos = pos + 1  # Skip opening brace
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
-
-					# Extract message body
 					var msg_start: int = pos
-					var depth: int = 1
-					while pos < text.length() and depth > 0:
-						if text[pos] == "{":
-							depth = depth + 1
-						elif text[pos] == "}":
-							depth = depth - 1
-							if depth == 0:
-								break
-						pos = pos + 1
-
-					var msg_text: String = text.substr(msg_start, pos - msg_start)
-					pos = pos + 1  # Skip closing brace
+					var msg_end: int = ProtoCoreUtils.find_matching_brace(text, pos)
+					var msg_text: String = text.substr(msg_start, msg_end - msg_start)
+					pos = msg_end + 1  # Skip closing brace
 
 					_position = ExamplePlayerPosition.new()
 					var parse_result: ProtoCoreUtils.ProtobufError = _position.from_text(msg_text)
@@ -635,7 +753,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 						return parse_result
 			"email":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -650,7 +768,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = str_result["pos"]
 			"discord":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -665,10 +783,10 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = str_result["pos"]
 			"stats":
 				# Parse map entry
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos += 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
-				if pos < text.length() and text[pos] == "{":
+				if pos < text.length() and text.unicode_at(pos) == 0x7b:
 					pos += 1
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -676,7 +794,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 					var map_value: int = 0
 
 					# Parse key and value
-					while pos < text.length() and text[pos] != "}":
+					while pos < text.length() and text.unicode_at(pos) != 0x7d:
 						var entry_name_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(
 								text,
 								pos
@@ -686,7 +804,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 						var entry_field: String = entry_name_result["value"]
 						pos = entry_name_result["pos"]
 						pos = ProtoCoreUtils.skip_whitespace(text, pos)
-						if pos < text.length() and text[pos] == ":":
+						if pos < text.length() and text.unicode_at(pos) == 0x3a:
 							pos += 1
 						pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -713,14 +831,14 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 						_stats[map_key] = map_value
 
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
-					if pos < text.length() and text[pos] == "}":
+					if pos < text.length() and text.unicode_at(pos) == 0x7d:
 						pos += 1
 			"status_effects":
 				# Parse map entry
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos += 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
-				if pos < text.length() and text[pos] == "{":
+				if pos < text.length() and text.unicode_at(pos) == 0x7b:
 					pos += 1
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -731,7 +849,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 					)
 
 					# Parse key and value
-					while pos < text.length() and text[pos] != "}":
+					while pos < text.length() and text.unicode_at(pos) != 0x7d:
 						var entry_name_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(
 								text,
 								pos
@@ -741,7 +859,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 						var entry_field: String = entry_name_result["value"]
 						pos = entry_name_result["pos"]
 						pos = ProtoCoreUtils.skip_whitespace(text, pos)
-						if pos < text.length() and text[pos] == ":":
+						if pos < text.length() and text.unicode_at(pos) == 0x3a:
 							pos += 1
 						pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -768,29 +886,26 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 						_status_effects[map_key] = map_value
 
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
-					if pos < text.length() and text[pos] == "}":
+					if pos < text.length() and text.unicode_at(pos) == 0x7d:
 						pos += 1
 			_:
 				# Unknown field - skip it
 				push_warning("Unknown field: " + field_name)
 				# Try to skip the value
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
-					if pos < text.length() and text[pos] == "{":
+					if pos < text.length() and text.unicode_at(pos) == 0x7b:
 						# Skip message body
-						var depth: int = 1
-						pos = pos + 1
-						while pos < text.length() and depth > 0:
-							if text[pos] == "{":
-								depth = depth + 1
-							elif text[pos] == "}":
-								depth = depth - 1
-							pos = pos + 1
+						pos = ProtoCoreUtils.find_matching_brace(text, pos + 1) + 1
 					else:
 						# Skip to next field
-						while pos < text.length() and text[pos] not in ["\n", "#"]:
+						while (
+								pos < text.length()
+								and text.unicode_at(pos) != 0x0a
+								and text.unicode_at(pos) != 0x23
+						):
 							pos = pos + 1
 
 	return ProtoCoreUtils.ProtobufError.NO_ERRORS

@@ -45,6 +45,11 @@ func get_z() -> float:
 func to_bytes() -> PackedByteArray:
 	"""Serialize message to bytes."""
 	var result: PackedByteArray = PackedByteArray()
+	_to_bytes_into(result)
+	return result
+
+
+func _to_bytes_into(result: PackedByteArray) -> void:
 	# Field x
 	if _x != 0.0:
 		ProtoCoreUtils.append_float_field(result, 13, _x)
@@ -54,7 +59,6 @@ func to_bytes() -> PackedByteArray:
 	# Field z
 	if _z != 0.0:
 		ProtoCoreUtils.append_float_field(result, 29, _z)
-	return result
 
 
 func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
@@ -67,10 +71,14 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 
 	while offset < end:
 		# Read field tag
-		if not gdproto_decode_varint(data, offset, end):
-			return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-		var tag: int = gdproto_varint_value
-		offset += gdproto_varint_size
+		var tag: int = data[offset]
+		if tag < 0x80:
+			offset += 1
+		else:
+			if not gdproto_decode_varint(data, offset, end):
+				return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+			tag = gdproto_varint_value
+			offset += gdproto_varint_size
 
 		match tag >> 3:
 			1:
@@ -95,20 +103,30 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				# Skip unknown field
 				match tag & 0x7:
 					0:  # Varint
-						if not gdproto_decode_varint(data, offset, end):
-							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-						offset += gdproto_varint_size
+						if offset < end and data[offset] < 0x80:
+							offset += 1
+						else:
+							if not gdproto_decode_varint(data, offset, end):
+								return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+							offset += gdproto_varint_size
 					1:  # Fixed64
 						if offset + 8 > end:
 							return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
 						offset += 8
 					2:  # Length-delimited
-						if not gdproto_decode_varint(data, offset, end):
+						if offset >= end:
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-						offset += gdproto_varint_size
-						if gdproto_varint_value < 0 or gdproto_varint_value > end - offset:
+						var length: int = data[offset]
+						if length < 0x80:
+							offset += 1
+						else:
+							if not gdproto_decode_varint(data, offset, end):
+								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+							length = gdproto_varint_value
+							offset += gdproto_varint_size
+						if length < 0 or length > end - offset:
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
-						offset += gdproto_varint_value
+						offset += length
 					5:  # Fixed32
 						if offset + 4 > end:
 							return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
@@ -179,7 +197,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 		match field_name:
 			"x":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -187,7 +205,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				# Check for special values or identifiers
 				if (
 						pos < text.length()
-						and (text[pos] in ["i", "n", "-", "+"] or not text[pos].is_valid_int())
+						and (text.unicode_at(pos) == 0x69 or text.unicode_at(pos) == 0x6e)
 				):
 					var id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(
 							text,
@@ -219,7 +237,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = float_result.pos
 			"y":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -227,7 +245,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				# Check for special values or identifiers
 				if (
 						pos < text.length()
-						and (text[pos] in ["i", "n", "-", "+"] or not text[pos].is_valid_int())
+						and (text.unicode_at(pos) == 0x69 or text.unicode_at(pos) == 0x6e)
 				):
 					var id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(
 							text,
@@ -259,7 +277,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = float_result.pos
 			"z":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -267,7 +285,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				# Check for special values or identifiers
 				if (
 						pos < text.length()
-						and (text[pos] in ["i", "n", "-", "+"] or not text[pos].is_valid_int())
+						and (text.unicode_at(pos) == 0x69 or text.unicode_at(pos) == 0x6e)
 				):
 					var id_result: Dictionary[String, Variant] = ProtoCoreUtils.parse_identifier(
 							text,
@@ -302,22 +320,19 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				push_warning("Unknown field: " + field_name)
 				# Try to skip the value
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
-					if pos < text.length() and text[pos] == "{":
+					if pos < text.length() and text.unicode_at(pos) == 0x7b:
 						# Skip message body
-						var depth: int = 1
-						pos = pos + 1
-						while pos < text.length() and depth > 0:
-							if text[pos] == "{":
-								depth = depth + 1
-							elif text[pos] == "}":
-								depth = depth - 1
-							pos = pos + 1
+						pos = ProtoCoreUtils.find_matching_brace(text, pos + 1) + 1
 					else:
 						# Skip to next field
-						while pos < text.length() and text[pos] not in ["\n", "#"]:
+						while (
+								pos < text.length()
+								and text.unicode_at(pos) != 0x0a
+								and text.unicode_at(pos) != 0x23
+						):
 							pos = pos + 1
 
 	return ProtoCoreUtils.ProtobufError.NO_ERRORS

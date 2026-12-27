@@ -321,6 +321,9 @@ func (g *generator) resolveMapField(mf *ast.MapField, scope string) {
 		g.recordError(g.unresolvedReferenceError(mf.ValueType, mf.ValueSourceFile, scope))
 		return
 	}
+	if g.mapValueResolutions == nil {
+		g.mapValueResolutions = make(map[*ast.MapField]typeResolution)
+	}
 	g.mapValueResolutions[mf] = resolution
 	mf.ValueIsEnum = resolution.isEnum()
 }

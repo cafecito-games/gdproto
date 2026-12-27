@@ -47,16 +47,22 @@ func get_map_name() -> String:
 func to_bytes() -> PackedByteArray:
 	"""Serialize message to bytes."""
 	var result: PackedByteArray = PackedByteArray()
+	_to_bytes_into(result)
+	return result
+
+
+func _to_bytes_into(result: PackedByteArray) -> void:
 	# Field players (repeated)
 	for item: ExamplePlayer in _players:
-		ProtoCoreUtils.append_bytes_field(result, 10, item.to_bytes())
+		var msg_offset: int = ProtoCoreUtils.begin_length_delimited(result, 10)
+		item._to_bytes_into(result)
+		ProtoCoreUtils.end_length_delimited(result, msg_offset)
 	# Field timestamp
 	if _timestamp != 0:
 		ProtoCoreUtils.append_varint_field(result, 16, _timestamp)
 	# Field map_name
 	if _map_name != "":
 		ProtoCoreUtils.append_string_field(result, 26, _map_name)
-	return result
 
 
 func from_bytes(data: PackedByteArray) -> ProtoCoreUtils.ProtobufError:
@@ -69,18 +75,28 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 
 	while offset < end:
 		# Read field tag
-		if not gdproto_decode_varint(data, offset, end):
-			return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-		var tag: int = gdproto_varint_value
-		offset += gdproto_varint_size
+		var tag: int = data[offset]
+		if tag < 0x80:
+			offset += 1
+		else:
+			if not gdproto_decode_varint(data, offset, end):
+				return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+			tag = gdproto_varint_value
+			offset += gdproto_varint_size
 
 		match tag >> 3:
 			1:
 				# Field players
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				var msg_item: ExamplePlayer = ExamplePlayer.new()
@@ -95,16 +111,29 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				offset += length
 			2:
 				# Field timestamp
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-				_timestamp = gdproto_varint_value
-				offset += gdproto_varint_size
+				var raw_byte: int = data[offset]
+				if raw_byte < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+					raw_byte = gdproto_varint_value
+					offset += gdproto_varint_size
+				_timestamp = raw_byte
 			3:
 				# Field map_name
-				if not gdproto_decode_varint(data, offset, end):
+				if offset >= end:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-				offset += gdproto_varint_size
-				var length: int = gdproto_varint_value
+				var length: int = data[offset]
+				if length < 0x80:
+					offset += 1
+				else:
+					if not gdproto_decode_varint(data, offset, end):
+						return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+					length = gdproto_varint_value
+					offset += gdproto_varint_size
 				if length < 0 or length > end - offset:
 					return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
 				_map_name = ProtoCoreUtils.decode_string(data, offset, length)
@@ -113,20 +142,30 @@ func _from_bytes_range(data: PackedByteArray, start: int, end: int) -> ProtoCore
 				# Skip unknown field
 				match tag & 0x7:
 					0:  # Varint
-						if not gdproto_decode_varint(data, offset, end):
-							return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
-						offset += gdproto_varint_size
+						if offset < end and data[offset] < 0x80:
+							offset += 1
+						else:
+							if not gdproto_decode_varint(data, offset, end):
+								return ProtoCoreUtils.ProtobufError.VARINT_NOT_FOUND
+							offset += gdproto_varint_size
 					1:  # Fixed64
 						if offset + 8 > end:
 							return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
 						offset += 8
 					2:  # Length-delimited
-						if not gdproto_decode_varint(data, offset, end):
+						if offset >= end:
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
-						offset += gdproto_varint_size
-						if gdproto_varint_value < 0 or gdproto_varint_value > end - offset:
+						var length: int = data[offset]
+						if length < 0x80:
+							offset += 1
+						else:
+							if not gdproto_decode_varint(data, offset, end):
+								return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_NOT_FOUND
+							length = gdproto_varint_value
+							offset += gdproto_varint_size
+						if length < 0 or length > end - offset:
 							return ProtoCoreUtils.ProtobufError.LENGTH_DELIMITED_SIZE_MISMATCH
-						offset += gdproto_varint_value
+						offset += length
 					5:  # Fixed32
 						if offset + 4 > end:
 							return ProtoCoreUtils.ProtobufError.PARSE_INCOMPLETE
@@ -186,29 +225,18 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 		match field_name:
 			"players":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
 				# Parse message
-				if pos < text.length() and text[pos] == "{":
+				if pos < text.length() and text.unicode_at(pos) == 0x7b:
 					pos = pos + 1  # Skip opening brace
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
-
-					# Extract message body
 					var msg_start: int = pos
-					var depth: int = 1
-					while pos < text.length() and depth > 0:
-						if text[pos] == "{":
-							depth = depth + 1
-						elif text[pos] == "}":
-							depth = depth - 1
-							if depth == 0:
-								break
-						pos = pos + 1
-
-					var msg_text: String = text.substr(msg_start, pos - msg_start)
-					pos = pos + 1  # Skip closing brace
+					var msg_end: int = ProtoCoreUtils.find_matching_brace(text, pos)
+					var msg_text: String = text.substr(msg_start, msg_end - msg_start)
+					pos = msg_end + 1  # Skip closing brace
 
 					var msg_instance: ExamplePlayer = ExamplePlayer.new()
 					var parse_result: ProtoCoreUtils.ProtobufError = msg_instance.from_text(
@@ -219,7 +247,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 					_players.append(msg_instance)
 			"timestamp":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -233,7 +261,7 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				pos = num_result.pos
 			"map_name":
 				# Parse colon
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
 
@@ -250,22 +278,19 @@ func from_text(text: String) -> ProtoCoreUtils.ProtobufError:
 				push_warning("Unknown field: " + field_name)
 				# Try to skip the value
 				pos = ProtoCoreUtils.skip_whitespace(text, pos)
-				if pos < text.length() and text[pos] == ":":
+				if pos < text.length() and text.unicode_at(pos) == 0x3a:
 					pos = pos + 1
 					pos = ProtoCoreUtils.skip_whitespace(text, pos)
-					if pos < text.length() and text[pos] == "{":
+					if pos < text.length() and text.unicode_at(pos) == 0x7b:
 						# Skip message body
-						var depth: int = 1
-						pos = pos + 1
-						while pos < text.length() and depth > 0:
-							if text[pos] == "{":
-								depth = depth + 1
-							elif text[pos] == "}":
-								depth = depth - 1
-							pos = pos + 1
+						pos = ProtoCoreUtils.find_matching_brace(text, pos + 1) + 1
 					else:
 						# Skip to next field
-						while pos < text.length() and text[pos] not in ["\n", "#"]:
+						while (
+								pos < text.length()
+								and text.unicode_at(pos) != 0x0a
+								and text.unicode_at(pos) != 0x23
+						):
 							pos = pos + 1
 
 	return ProtoCoreUtils.ProtobufError.NO_ERRORS

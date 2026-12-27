@@ -20,20 +20,18 @@ func (r RawExpression) ToGDScript(level int) string {
 	if level == 0 {
 		return r.Code
 	}
-	if !strings.Contains(r.Code, "\n") {
-		return indent(level) + r.Code
+	var builder strings.Builder
+	builder.Grow(len(r.Code) + level*2)
+	r.writeGDScript(&builder, level)
+	return builder.String()
+}
+
+func (r RawExpression) writeGDScript(builder *strings.Builder, level int) {
+	if level == 0 {
+		builder.WriteString(r.Code)
+		return
 	}
-	lines := strings.Split(r.Code, "\n")
-	pad := indent(level)
-	out := make([]string, len(lines))
-	for i, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			out[i] = line
-		} else {
-			out[i] = pad + line
-		}
-	}
-	return strings.Join(out, "\n")
+	writeIndentedRaw(builder, r.Code, level)
 }
 
 func (RawExpression) expression() {}
@@ -102,6 +100,10 @@ func (l Literal) ToGDScript(_ int) string {
 	}
 }
 
+func (l Literal) writeGDScript(builder *strings.Builder, _ int) {
+	builder.WriteString(l.ToGDScript(0))
+}
+
 func (Literal) expression() {}
 
 func formatFloat(v float64) string {
@@ -125,6 +127,10 @@ type Variable struct {
 // ToGDScript returns the variable name unchanged.
 func (v Variable) ToGDScript(_ int) string { return v.Name }
 
+func (v Variable) writeGDScript(builder *strings.Builder, _ int) {
+	builder.WriteString(v.Name)
+}
+
 func (Variable) expression() {}
 
 // BinaryOp is a binary operation joining two expressions with an operator.
@@ -136,7 +142,17 @@ type BinaryOp struct {
 
 // ToGDScript renders the operands separated by the operator with single spaces.
 func (b BinaryOp) ToGDScript(_ int) string {
-	return b.Left.ToGDScript(0) + " " + b.Op + " " + b.Right.ToGDScript(0)
+	var builder strings.Builder
+	b.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (b BinaryOp) writeGDScript(builder *strings.Builder, _ int) {
+	writeNode(builder, b.Left, 0)
+	builder.WriteByte(' ')
+	builder.WriteString(b.Op)
+	builder.WriteByte(' ')
+	writeNode(builder, b.Right, 0)
 }
 
 func (BinaryOp) expression() {}
@@ -150,10 +166,17 @@ type UnaryOp struct {
 
 // ToGDScript renders the operator and operand with the appropriate spacing.
 func (u UnaryOp) ToGDScript(_ int) string {
+	var builder strings.Builder
+	u.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (u UnaryOp) writeGDScript(builder *strings.Builder, _ int) {
+	builder.WriteString(u.Op)
 	if u.Op == "not" || u.Op == "await" {
-		return u.Op + " " + u.Operand.ToGDScript(0)
+		builder.WriteByte(' ')
 	}
-	return u.Op + u.Operand.ToGDScript(0)
+	writeNode(builder, u.Operand, 0)
 }
 
 func (UnaryOp) expression() {}
@@ -167,20 +190,50 @@ type CallExpr struct {
 
 // ToGDScript renders the call as `function(arg1, arg2, ...)`.
 func (c CallExpr) ToGDScript(_ int) string {
-	var functionString string
-	switch f := c.Function.(type) {
+	var builder strings.Builder
+	c.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (c CallExpr) writeGDScript(builder *strings.Builder, _ int) {
+	switch functionValue := c.Function.(type) {
 	case string:
-		functionString = f
+		builder.WriteString(functionValue)
 	case Expression:
-		functionString = f.ToGDScript(0)
+		writeNode(builder, functionValue, 0)
 	default:
-		functionString = fmt.Sprint(f)
+		_, _ = fmt.Fprint(builder, functionValue)
 	}
-	parts := make([]string, len(c.Arguments))
-	for i, argument := range c.Arguments {
-		parts[i] = argument.ToGDScript(0)
+	builder.WriteByte('(')
+	for index, argument := range c.Arguments {
+		if index > 0 {
+			builder.WriteString(", ")
+		}
+		writeNode(builder, argument, 0)
 	}
-	return functionString + "(" + strings.Join(parts, ", ") + ")"
+	builder.WriteByte(')')
+}
+
+func (c CallExpr) writeWrappedCall(builder *strings.Builder, statementLevel int) {
+	switch functionValue := c.Function.(type) {
+	case string:
+		builder.WriteString(functionValue)
+	case Expression:
+		writeNode(builder, functionValue, 0)
+	default:
+		_, _ = fmt.Fprint(builder, functionValue)
+	}
+	builder.WriteString("(\n")
+	for index, argument := range c.Arguments {
+		if index > 0 {
+			builder.WriteString(",\n")
+		}
+		writeIndent(builder, statementLevel+2)
+		writeNode(builder, argument, 0)
+	}
+	builder.WriteByte('\n')
+	writeIndent(builder, statementLevel)
+	builder.WriteByte(')')
 }
 
 func (CallExpr) expression() {}
@@ -193,7 +246,15 @@ type GetAttr struct {
 
 // ToGDScript renders the access as `object.attribute`.
 func (g GetAttr) ToGDScript(_ int) string {
-	return g.Object.ToGDScript(0) + "." + g.Attribute
+	var builder strings.Builder
+	g.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (g GetAttr) writeGDScript(builder *strings.Builder, _ int) {
+	writeNode(builder, g.Object, 0)
+	builder.WriteByte('.')
+	builder.WriteString(g.Attribute)
 }
 
 func (GetAttr) expression() {}
@@ -206,7 +267,16 @@ type Subscript struct {
 
 // ToGDScript renders the access as `object[key]`.
 func (s Subscript) ToGDScript(_ int) string {
-	return s.Object.ToGDScript(0) + "[" + s.Key.ToGDScript(0) + "]"
+	var builder strings.Builder
+	s.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (s Subscript) writeGDScript(builder *strings.Builder, _ int) {
+	writeNode(builder, s.Object, 0)
+	builder.WriteByte('[')
+	writeNode(builder, s.Key, 0)
+	builder.WriteByte(']')
 }
 
 func (Subscript) expression() {}
@@ -221,11 +291,24 @@ func (a Array) ToGDScript(_ int) string {
 	if len(a.Elements) == 0 {
 		return "[]"
 	}
-	parts := make([]string, len(a.Elements))
-	for i, element := range a.Elements {
-		parts[i] = element.ToGDScript(0)
+	var builder strings.Builder
+	a.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (a Array) writeGDScript(builder *strings.Builder, _ int) {
+	if len(a.Elements) == 0 {
+		builder.WriteString("[]")
+		return
 	}
-	return "[" + strings.Join(parts, ", ") + "]"
+	builder.WriteByte('[')
+	for index, element := range a.Elements {
+		if index > 0 {
+			builder.WriteString(", ")
+		}
+		writeNode(builder, element, 0)
+	}
+	builder.WriteByte(']')
 }
 
 func (Array) expression() {}
@@ -246,11 +329,26 @@ func (d Dictionary) ToGDScript(_ int) string {
 	if len(d.Pairs) == 0 {
 		return "{}"
 	}
-	parts := make([]string, len(d.Pairs))
-	for i, pair := range d.Pairs {
-		parts[i] = pair.Key.ToGDScript(0) + ": " + pair.Value.ToGDScript(0)
+	var builder strings.Builder
+	d.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (d Dictionary) writeGDScript(builder *strings.Builder, _ int) {
+	if len(d.Pairs) == 0 {
+		builder.WriteString("{}")
+		return
 	}
-	return "{" + strings.Join(parts, ", ") + "}"
+	builder.WriteByte('{')
+	for index, pair := range d.Pairs {
+		if index > 0 {
+			builder.WriteString(", ")
+		}
+		writeNode(builder, pair.Key, 0)
+		builder.WriteString(": ")
+		writeNode(builder, pair.Value, 0)
+	}
+	builder.WriteByte('}')
 }
 
 func (Dictionary) expression() {}
@@ -263,7 +361,15 @@ type TypeCast struct {
 
 // ToGDScript renders the cast as `value as TypeName`.
 func (t TypeCast) ToGDScript(_ int) string {
-	return t.Value.ToGDScript(0) + " as " + t.TypeName
+	var builder strings.Builder
+	t.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (t TypeCast) writeGDScript(builder *strings.Builder, _ int) {
+	writeNode(builder, t.Value, 0)
+	builder.WriteString(" as ")
+	builder.WriteString(t.TypeName)
 }
 
 func (TypeCast) expression() {}
@@ -278,7 +384,17 @@ type TernaryOp struct {
 
 // ToGDScript renders the ternary in GDScript order.
 func (t TernaryOp) ToGDScript(_ int) string {
-	return t.TrueValue.ToGDScript(0) + " if " + t.Condition.ToGDScript(0) + " else " + t.FalseValue.ToGDScript(0)
+	var builder strings.Builder
+	t.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (t TernaryOp) writeGDScript(builder *strings.Builder, _ int) {
+	writeNode(builder, t.TrueValue, 0)
+	builder.WriteString(" if ")
+	writeNode(builder, t.Condition, 0)
+	builder.WriteString(" else ")
+	writeNode(builder, t.FalseValue, 0)
 }
 
 func (TernaryOp) expression() {}
@@ -291,7 +407,15 @@ type Parenthesized struct {
 
 // ToGDScript renders `(expression)`.
 func (p Parenthesized) ToGDScript(_ int) string {
-	return "(" + p.Expression.ToGDScript(0) + ")"
+	var builder strings.Builder
+	p.writeGDScript(&builder, 0)
+	return builder.String()
+}
+
+func (p Parenthesized) writeGDScript(builder *strings.Builder, _ int) {
+	builder.WriteByte('(')
+	writeNode(builder, p.Expression, 0)
+	builder.WriteByte(')')
 }
 
 func (Parenthesized) expression() {}
@@ -305,6 +429,12 @@ type HexLiteral struct {
 // ToGDScript formats Value as a `0x`-prefixed lowercase hexadecimal literal.
 func (h HexLiteral) ToGDScript(_ int) string {
 	return "0x" + strconv.FormatUint(h.Value, 16)
+}
+
+func (h HexLiteral) writeGDScript(builder *strings.Builder, _ int) {
+	builder.WriteString("0x")
+	var digits [16]byte
+	builder.Write(strconv.AppendUint(digits[:0], h.Value, 16))
 }
 
 func (HexLiteral) expression() {}

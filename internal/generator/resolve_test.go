@@ -97,8 +97,8 @@ message Outer {
 		"a message field must not use the varint field encoder\n%s", got)
 	assert.Contains(t, got, "func new_field()",
 		"a message field needs a constructor accessor\n%s", got)
-	assert.Contains(t, got, "_field.to_bytes()",
-		"a message field must serialize through to_bytes\n%s", got)
+	assert.Contains(t, got, "_field._to_bytes_into(result)",
+		"a message field must serialize in place through _to_bytes_into\n%s", got)
 }
 
 // TestGenerateNestedEnumShadowsTopLevelMessage is the mirror image: a nested

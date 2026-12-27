@@ -7,19 +7,56 @@ import (
 	"github.com/cafecito-games/gdproto/internal/gdast"
 )
 
-var toBytesEnclosingLocals = []string{
-	"entry_offset",
+var toBytesIntoFixedLocals = []string{
 	"item",
 	"key",
-	"result",
 	"value",
 }
 
-// generateToBytes builds the `to_bytes` method that serializes a message
-// instance to a PackedByteArray using the proto wire format.
+type toBytesIntoLocals struct {
+	resultParam        string
+	armLocal           string
+	entryOffsetLocal   string
+	messageOffsetLocal string
+}
+
+func allocateToBytesIntoLocals(declarationNamespace map[string]bool) toBytesIntoLocals {
+	enclosing := append([]string(nil), toBytesIntoFixedLocals...)
+	resultParam := allocateCollisionSafeLocal("result", declarationNamespace, enclosing)
+	enclosing = append(enclosing, resultParam)
+	armLocal := allocateCollisionSafeLocal("arm_value", declarationNamespace, enclosing)
+	enclosing = append(enclosing, armLocal)
+	entryOffsetLocal := allocateCollisionSafeLocal("entry_offset", declarationNamespace, enclosing)
+	enclosing = append(enclosing, entryOffsetLocal)
+	messageOffsetLocal := allocateCollisionSafeLocal("msg_offset", declarationNamespace, enclosing)
+	return toBytesIntoLocals{
+		resultParam:        resultParam,
+		armLocal:           armLocal,
+		entryOffsetLocal:   entryOffsetLocal,
+		messageOffsetLocal: messageOffsetLocal,
+	}
+}
+
+func (g *generator) fieldToBytesIntoMethodName(field *ast.Field) string {
+	if resolution, ok := g.fieldResolution(field); ok && resolution.kind == declarationMessage {
+		return g.toBytesIntoName(resolution.message)
+	}
+	return preferredToBytesIntoName
+}
+
+func (g *generator) mapValueToBytesIntoMethodName(mapField *ast.MapField) string {
+	if resolution, ok := g.mapValueResolution(mapField); ok && resolution.kind == declarationMessage {
+		return g.toBytesIntoName(resolution.message)
+	}
+	return preferredToBytesIntoName
+}
+
+// generateToBytes builds the public `to_bytes` method that allocates a single
+// root PackedByteArray and delegates wire encoding to the private in-place
+// `_to_bytes_into` helper.
 func (g *generator) generateToBytes(
 	m *ast.Message,
-	names accessorNames,
+	intoMethodName string,
 	declarationNamespace map[string]bool,
 ) gdast.Function {
 	if isEmptyMessage(m) {
@@ -33,32 +70,66 @@ func (g *generator) generateToBytes(
 		}
 	}
 
-	body := []gdast.Statement{
-		gdast.DocString{Text: "Serialize message to bytes."},
-		gdast.VarDeclaration{
-			Name:         "result",
-			TypeHint:     "PackedByteArray",
-			InitialValue: gdast.Call("PackedByteArray"),
-		},
-	}
-
-	for _, f := range m.Fields {
-		body = append(body, g.fieldSerialization(f)...)
-	}
-	armLocal := allocateCollisionSafeLocal("arm_value", declarationNamespace, toBytesEnclosingLocals)
-	for _, oneof := range m.Oneofs {
-		body = append(body, g.oneofSerialization(oneof, names, armLocal)...)
-	}
-	entryOffsetLocal := allocateCollisionSafeLocal("entry_offset", declarationNamespace, append(append([]string(nil), toBytesEnclosingLocals[:0]...), "arm_value", "item", "key", "result", "value"))
-	for _, mf := range m.Maps {
-		body = append(body, g.mapSerialization(mf, entryOffsetLocal)...)
-	}
-
-	body = append(body, gdast.Ret(gdast.V("result")))
-
+	resultLocal := allocateCollisionSafeLocal("result", declarationNamespace, nil)
 	return gdast.Function{
 		Name:       "to_bytes",
 		ReturnType: "PackedByteArray",
+		Body: []gdast.Statement{
+			gdast.DocString{Text: "Serialize message to bytes."},
+			gdast.VarDeclaration{
+				Name:         resultLocal,
+				TypeHint:     "PackedByteArray",
+				InitialValue: gdast.Call("PackedByteArray"),
+			},
+			gdast.ExpressionStatement{
+				Expression: gdast.Call(intoMethodName, gdast.V(resultLocal)),
+			},
+			gdast.Ret(gdast.V(resultLocal)),
+		},
+	}
+}
+
+// generateToBytesInto builds the private in-place serialization entry point
+// that appends the message's wire representation directly into an existing
+// PackedByteArray, avoiding temporary child buffer allocations for nested
+// messages.
+func (g *generator) generateToBytesInto(
+	m *ast.Message,
+	intoMethodName string,
+	names accessorNames,
+	declarationNamespace map[string]bool,
+) gdast.Function {
+	if isEmptyMessage(m) {
+		unusedResult := allocateCollisionSafeLocal("_result", declarationNamespace, nil)
+		return gdast.Function{
+			Name: intoMethodName,
+			Parameters: []gdast.Parameter{
+				{Name: unusedResult, TypeHint: "PackedByteArray"},
+			},
+			ReturnType: "void",
+			Body:       []gdast.Statement{gdast.PassStatement{}},
+		}
+	}
+
+	locals := allocateToBytesIntoLocals(declarationNamespace)
+	var body []gdast.Statement
+
+	for _, f := range m.Fields {
+		body = append(body, g.fieldSerialization(f, locals)...)
+	}
+	for _, oneof := range m.Oneofs {
+		body = append(body, g.oneofSerialization(oneof, names, locals)...)
+	}
+	for _, mf := range m.Maps {
+		body = append(body, g.mapSerialization(mf, locals)...)
+	}
+
+	return gdast.Function{
+		Name: intoMethodName,
+		Parameters: []gdast.Parameter{
+			{Name: locals.resultParam, TypeHint: "PackedByteArray"},
+		},
+		ReturnType: "void",
 		Body:       body,
 	}
 }
@@ -69,17 +140,17 @@ func (g *generator) generateToBytes(
 func (g *generator) oneofSerialization(
 	oneof *ast.Oneof,
 	names accessorNames,
-	armLocal string,
+	locals toBytesIntoLocals,
 ) []gdast.Statement {
 	cases := make([]gdast.MatchCase, 0, len(oneof.Fields))
 	for _, f := range oneof.Fields {
 		tag := (f.Number << 3) | g.fieldWireType(f)
 		armDeclaration := gdast.Var(
-			armLocal,
+			locals.armLocal,
 			g.renderedFieldType(f),
 			gdast.Call(names.get("get_"+f.Name)),
 		)
-		encodeStatement := g.taggedFieldSerialization("result", tag, gdast.V(armLocal), f)
+		encodeStatements := g.taggedFieldSerialization(locals.resultParam, tag, gdast.V(locals.armLocal), f, locals.messageOffsetLocal)
 
 		caseBody := []gdast.Statement{
 			gdast.Comment{Text: fmt.Sprintf("Field %s", f.Name)},
@@ -87,11 +158,11 @@ func (g *generator) oneofSerialization(
 		}
 		if isMessageType(f) {
 			caseBody = append(caseBody, gdast.IfStatement{
-				Condition: gdast.Ne(gdast.V(armLocal), gdast.Lit(nil)),
-				Body:      []gdast.Statement{encodeStatement},
+				Condition: gdast.Ne(gdast.V(locals.armLocal), gdast.Lit(nil)),
+				Body:      encodeStatements,
 			})
 		} else {
-			caseBody = append(caseBody, encodeStatement)
+			caseBody = append(caseBody, encodeStatements...)
 		}
 		cases = append(cases, gdast.MatchCase{
 			Pattern: oneofEnumQualified(oneof.Name, f.Name),
@@ -108,8 +179,8 @@ func (g *generator) oneofSerialization(
 }
 
 // fieldSerialization produces the comment and conditional/loop block that
-// serializes a single regular field.
-func (g *generator) fieldSerialization(f *ast.Field) []gdast.Statement {
+// serializes a single regular field directly into locals.resultParam.
+func (g *generator) fieldSerialization(f *ast.Field, locals toBytesIntoLocals) []gdast.Statement {
 	tag := (f.Number << 3) | g.fieldWireType(f)
 	fieldVar := g.fieldStorageVar(f)
 
@@ -120,9 +191,7 @@ func (g *generator) fieldSerialization(f *ast.Field) []gdast.Statement {
 				Variable: "item",
 				TypeHint: g.renderedFieldType(f),
 				Iterable: gdast.V(fieldVar),
-				Body: []gdast.Statement{
-					g.taggedFieldSerialization("result", tag, gdast.V("item"), f),
-				},
+				Body:     g.taggedFieldSerialization(locals.resultParam, tag, gdast.V("item"), f, locals.messageOffsetLocal),
 			},
 		}
 	}
@@ -131,9 +200,7 @@ func (g *generator) fieldSerialization(f *ast.Field) []gdast.Statement {
 		gdast.Comment{Text: fmt.Sprintf("Field %s", f.Name)},
 		gdast.IfStatement{
 			Condition: g.fieldDefaultCondition(fieldVar, f),
-			Body: []gdast.Statement{
-				g.taggedFieldSerialization("result", tag, gdast.V(fieldVar), f),
-			},
+			Body:      g.taggedFieldSerialization(locals.resultParam, tag, gdast.V(fieldVar), f, locals.messageOffsetLocal),
 		},
 	}
 }
@@ -187,15 +254,49 @@ func protoCoreUtilsCallStatement(methodName string, arguments ...gdast.Expressio
 	}
 }
 
-// taggedFieldSerialization emits the single in-place ProtoCoreUtils append call
-// that writes a precomputed field tag and value directly into target.
+func inPlaceMessageSerializationStatements(
+	target string,
+	tag int,
+	valueExpression gdast.Expression,
+	childIntoMethod string,
+	offsetLocal string,
+) []gdast.Statement {
+	targetVar := gdast.V(target)
+	return []gdast.Statement{
+		gdast.Var(
+			offsetLocal,
+			"int",
+			gdast.Call(
+				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "begin_length_delimited"),
+				targetVar,
+				gdast.Lit(tag),
+			),
+		),
+		gdast.ExpressionStatement{
+			Expression: gdast.Call(gdast.Attr(valueExpression, childIntoMethod), targetVar),
+		},
+		protoCoreUtilsCallStatement("end_length_delimited", targetVar, gdast.V(offsetLocal)),
+	}
+}
+
+// taggedFieldSerialization emits the in-place write statements that encode a
+// precomputed field tag and value directly into target.
 func (g *generator) taggedFieldSerialization(
 	target string,
 	tag int,
 	valueExpression gdast.Expression,
 	f *ast.Field,
-) gdast.Statement {
-	return taggedValueSerializationForType(target, tag, valueExpression, f.FieldType, g.isEnumField(f))
+	messageOffsetLocal string,
+) []gdast.Statement {
+	return taggedValueSerializationForType(
+		target,
+		tag,
+		valueExpression,
+		f.FieldType,
+		g.isEnumField(f),
+		g.fieldToBytesIntoMethodName(f),
+		messageOffsetLocal,
+	)
 }
 
 func taggedValueSerializationForType(
@@ -204,82 +305,134 @@ func taggedValueSerializationForType(
 	valueExpression gdast.Expression,
 	protoType string,
 	isEnum bool,
-) gdast.Statement {
+	childIntoMethod string,
+	messageOffsetLocal string,
+) []gdast.Statement {
 	targetVar := gdast.V(target)
 	tagLiteral := gdast.Lit(tag)
 
 	if isEnum {
-		return protoCoreUtilsCallStatement("append_varint_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_varint_field", targetVar, tagLiteral, valueExpression),
+		}
 	}
 	switch protoType {
 	case "double":
-		return protoCoreUtilsCallStatement("append_double_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_double_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "float":
-		return protoCoreUtilsCallStatement("append_float_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_float_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "fixed32":
-		return protoCoreUtilsCallStatement("append_fixed32_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_fixed32_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "sfixed32":
-		return protoCoreUtilsCallStatement("append_sfixed32_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_sfixed32_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "fixed64":
-		return protoCoreUtilsCallStatement("append_fixed64_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_fixed64_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "sfixed64":
-		return protoCoreUtilsCallStatement("append_sfixed64_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_sfixed64_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "sint32":
-		return protoCoreUtilsCallStatement("append_sint32_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_sint32_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "sint64":
-		return protoCoreUtilsCallStatement("append_sint64_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_sint64_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "bool":
-		return protoCoreUtilsCallStatement("append_bool_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_bool_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "int32", "int64", "uint32", "uint64":
-		return protoCoreUtilsCallStatement("append_varint_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_varint_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "string":
-		return protoCoreUtilsCallStatement("append_string_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_string_field", targetVar, tagLiteral, valueExpression),
+		}
 	case "bytes":
-		return protoCoreUtilsCallStatement("append_bytes_field", targetVar, tagLiteral, valueExpression)
+		return []gdast.Statement{
+			protoCoreUtilsCallStatement("append_bytes_field", targetVar, tagLiteral, valueExpression),
+		}
 	default:
-		return protoCoreUtilsCallStatement(
-			"append_bytes_field",
-			targetVar,
-			tagLiteral,
-			gdast.Call(gdast.Attr(valueExpression, "to_bytes")),
+		return inPlaceMessageSerializationStatements(
+			target,
+			tag,
+			valueExpression,
+			childIntoMethod,
+			messageOffsetLocal,
 		)
 	}
 }
 
 // mapSerialization emits the comment and for-loop block that serializes a map
-// field directly into result without allocating a temporary entry buffer per
-// key/value pair.
-func (g *generator) mapSerialization(mf *ast.MapField, entryOffsetLocal string) []gdast.Statement {
+// field directly into locals.resultParam without allocating temporary entry or
+// nested-message buffers.
+func (g *generator) mapSerialization(mf *ast.MapField, locals toBytesIntoLocals) []gdast.Statement {
 	fieldVar := g.mapStorageVar(mf)
 	tag := (mf.Number << 3) | wireTypeLengthDelimited
 	keyTag := (1 << 3) | wireType(mf.KeyType)
 	valueTag := (2 << 3) | g.mapValueWireType(mf)
 
-	valueWriteStatement := taggedValueSerializationForType("result", valueTag, gdast.V("value"), mf.ValueType, mf.ValueIsEnum)
+	valueWriteStatements := taggedValueSerializationForType(
+		locals.resultParam,
+		valueTag,
+		gdast.V("value"),
+		mf.ValueType,
+		mf.ValueIsEnum,
+		g.mapValueToBytesIntoMethodName(mf),
+		locals.messageOffsetLocal,
+	)
 	if !mf.ValueIsEnum {
 		if _, isScalar := scalarTypeMap[mf.ValueType]; !isScalar {
-			valueWriteStatement = gdast.IfStatement{
-				Condition: gdast.Ne(gdast.V("value"), gdast.Lit(nil)),
-				Body:      []gdast.Statement{valueWriteStatement},
+			valueWriteStatements = []gdast.Statement{
+				gdast.IfStatement{
+					Condition: gdast.Ne(gdast.V("value"), gdast.Lit(nil)),
+					Body:      valueWriteStatements,
+				},
 			}
 		}
 	}
 
-	forBody := []gdast.Statement{
+	keyWriteStatements := taggedValueSerializationForType(
+		locals.resultParam,
+		keyTag,
+		gdast.V("key"),
+		mf.KeyType,
+		false,
+		"",
+		locals.messageOffsetLocal,
+	)
+
+	forBody := make([]gdast.Statement, 0, 4+len(keyWriteStatements)+len(valueWriteStatements))
+	forBody = append(forBody,
 		gdast.Var("value", g.renderedMapValueType(mf), gdast.Subscript{Object: gdast.V(fieldVar), Key: gdast.V("key")}),
 		gdast.Var(
-			entryOffsetLocal,
+			locals.entryOffsetLocal,
 			"int",
 			gdast.Call(
 				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "begin_length_delimited"),
-				gdast.V("result"),
+				gdast.V(locals.resultParam),
 				gdast.Lit(tag),
 			),
 		),
-		taggedValueSerializationForType("result", keyTag, gdast.V("key"), mf.KeyType, false),
-		valueWriteStatement,
-		protoCoreUtilsCallStatement("end_length_delimited", gdast.V("result"), gdast.V(entryOffsetLocal)),
-	}
+	)
+	forBody = append(forBody, keyWriteStatements...)
+	forBody = append(forBody, valueWriteStatements...)
+	forBody = append(forBody,
+		protoCoreUtilsCallStatement("end_length_delimited", gdast.V(locals.resultParam), gdast.V(locals.entryOffsetLocal)),
+	)
 
 	return []gdast.Statement{
 		gdast.Comment{Text: fmt.Sprintf("Map field %s", mf.Name)},

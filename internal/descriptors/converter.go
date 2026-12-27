@@ -132,13 +132,12 @@ func (c *converter) convertFile(fd *descriptorpb.FileDescriptorProto) (*ast.Prot
 	file := &ast.ProtoFile{
 		Syntax:  syntax,
 		Package: fd.GetPackage(),
-		Options: map[string]any{},
 	}
 
 	if fdOpts := fd.GetOptions(); fdOpts != nil {
 		if proto.HasExtension(fdOpts, gdprotopb.E_ClassPrefix) {
 			if v, ok := proto.GetExtension(fdOpts, gdprotopb.E_ClassPrefix).(string); ok {
-				file.Options["(gdproto.class_prefix)"] = v
+				file.Options = map[string]any{"(gdproto.class_prefix)": v}
 			}
 		}
 	}
@@ -170,12 +169,11 @@ func (c *converter) convertFile(fd *descriptorpb.FileDescriptorProto) (*ast.Prot
 
 func (c *converter) convertMessage(d *descriptorpb.DescriptorProto, sourceFile, relativeScope string) (*ast.Message, error) {
 	msg := &ast.Message{
-		Name:    d.GetName(),
-		Options: map[string]any{},
+		Name: d.GetName(),
 	}
 	if messageOptions := d.GetOptions(); messageOptions != nil && proto.HasExtension(messageOptions, gdprotopb.E_Resource) {
 		if value, ok := proto.GetExtension(messageOptions, gdprotopb.E_Resource).(bool); ok {
-			msg.Options["(gdproto.resource)"] = value
+			msg.Options = map[string]any{"(gdproto.resource)": value}
 		}
 	}
 
@@ -239,9 +237,8 @@ func (c *converter) convertMessage(d *descriptorpb.DescriptorProto, sourceFile, 
 			oneofFieldSet[f] = struct{}{}
 		}
 		oneofs = append(oneofs, &ast.Oneof{
-			Name:    o.GetName(),
-			Fields:  fields,
-			Options: map[string]any{},
+			Name:   o.GetName(),
+			Fields: fields,
 		})
 	}
 
@@ -298,7 +295,6 @@ func (c *converter) convertField(f *descriptorpb.FieldDescriptorProto, sourceFil
 		Number:   int(f.GetNumber()),
 		Repeated: f.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_REPEATED,
 		Optional: f.GetProto3Optional(),
-		Options:  map[string]any{},
 	}
 
 	switch f.GetType() {
@@ -321,26 +317,26 @@ func (c *converter) convertField(f *descriptorpb.FieldDescriptorProto, sourceFil
 	}
 
 	if opts := f.GetOptions(); opts != nil && opts.Packed != nil {
-		field.Options["packed"] = opts.GetPacked()
+		field.Options = map[string]any{"packed": opts.GetPacked()}
 	}
 
 	return field
 }
 
 func (c *converter) convertEnum(e *descriptorpb.EnumDescriptorProto) *ast.Enum {
-	out := &ast.Enum{
-		Name:    e.GetName(),
-		Options: map[string]any{},
+	values := make([]*ast.EnumValue, len(e.GetValue()))
+	for index, v := range e.GetValue() {
+		values[index] = &ast.EnumValue{
+			Name:   v.GetName(),
+			Number: int(v.GetNumber()),
+		}
 	}
-	for _, v := range e.GetValue() {
-		out.Values = append(out.Values, &ast.EnumValue{
-			Name:    v.GetName(),
-			Number:  int(v.GetNumber()),
-			Options: map[string]any{},
-		})
+	out := &ast.Enum{
+		Name:   e.GetName(),
+		Values: values,
 	}
 	if e.GetOptions().GetAllowAlias() {
-		out.Options["allow_alias"] = true
+		out.Options = map[string]any{"allow_alias": true}
 	}
 	return out
 }
@@ -365,9 +361,8 @@ func (c *converter) convertMapField(f *descriptorpb.FieldDescriptorProto, entry 
 	}
 
 	mf := &ast.MapField{
-		Name:    f.GetName(),
-		Number:  int(f.GetNumber()),
-		Options: map[string]any{},
+		Name:   f.GetName(),
+		Number: int(f.GetNumber()),
 	}
 
 	if name, ok := scalarTypeNames[keyDescriptor.GetType()]; ok {

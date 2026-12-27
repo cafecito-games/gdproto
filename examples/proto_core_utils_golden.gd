@@ -313,7 +313,20 @@ static func append_bytes_field(result: PackedByteArray, tag: int, value: PackedB
 
 static func append_string_field(result: PackedByteArray, tag: int, value: String) -> void:
 	"""Append varint field tag and length-delimited UTF-8 string to result."""
-	append_bytes_field(result, tag, value.to_utf8_buffer())
+	var utf8_bytes: PackedByteArray = value.to_utf8_buffer()
+	var length: int = utf8_bytes.size()
+	if tag <= 0x7f and length <= 0x7f:
+		var offset: int = result.size()
+		if result.resize(offset + 2) != OK:
+			push_error("PackedByteArray resize failed")
+			return
+		result[offset] = tag
+		result[offset + 1] = length
+		result.append_array(utf8_bytes)
+		return
+	append_varint(result, tag)
+	append_varint(result, length)
+	result.append_array(utf8_bytes)
 
 
 static func begin_length_delimited(result: PackedByteArray, tag: int) -> int:
@@ -490,28 +503,37 @@ static func get_field_number(tag: int) -> int:
 # Text format escaping and unescaping
 static func escape_string_text_format(value: String) -> String:
 	"""Escape string for text format output."""
+	var length: int = value.length()
+	var chunk_start: int = 0
 	var result: String = ""
-	for i: int in range(value.length()):
-		var ch: String = value[i]
-		match ch:
-			"\n":
-				result += "\\n"
-			"\r":
-				result += "\\r"
-			"\t":
-				result += "\\t"
-			'"':
-				result += '\\"'
-			"\\":
-				result += "\\\\"
-			_:
-				var code: int = ch.unicode_at(0)
-				if code < 32:
-					# Non-printable control characters: use \xHH escape
-					result += "\\x%02x" % code
-				else:
-					# Preserve all other characters (including UTF-8)
-					result += ch
+	var index: int = 0
+	while index < length:
+		var code: int = value.unicode_at(index)
+		var replacement: String = ""
+		if code == 0x22:
+			replacement = '\\"'
+		elif code == 0x5c:
+			replacement = "\\\\"
+		elif code == 0x0a:
+			replacement = "\\n"
+		elif code == 0x0d:
+			replacement = "\\r"
+		elif code == 0x09:
+			replacement = "\\t"
+		elif code < 32:
+			replacement = "\\x%02x" % code
+		else:
+			index += 1
+			continue
+		if index > chunk_start:
+			result += value.substr(chunk_start, index - chunk_start)
+		result += replacement
+		index += 1
+		chunk_start = index
+	if chunk_start == 0:
+		return value
+	if chunk_start < length:
+		result += value.substr(chunk_start, length - chunk_start)
 	return result
 
 
@@ -533,184 +555,294 @@ static func escape_bytes_text_format(value: PackedByteArray) -> String:
 
 static func unescape_string_text_format(value: String) -> String:
 	"""Unescape text format string."""
+	var first_escape: int = value.find("\\")
+	if first_escape < 0:
+		return value
+	var length: int = value.length()
+	var chunk_start: int = 0
 	var result: String = ""
-	var i: int = 0
-	while i < value.length():
-		var ch: String = value[i]
-		if ch == "\\":
-			i += 1
-			if i >= value.length():
-				break
-			var next: String = value[i]
-			match next:
-				"n":
-					result += "\n"
-				"r":
-					result += "\r"
-				"t":
-					result += "\t"
-				"\\":
-					result += "\\"
-				'"':
-					result += '"'
-				"x":
-					# \xHH hex escape
-					if i + 2 < value.length():
-						var hex: String = value.substr(i + 1, 2)
-						result += char(hex.hex_to_int())
-						i += 2
-				_:
-					result += next
-			i += 1
+	var index: int = first_escape
+	while index >= 0 and index < length:
+		if index > chunk_start:
+			result += value.substr(chunk_start, index - chunk_start)
+		index += 1
+		if index >= length:
+			chunk_start = index
+			break
+		var next_code: int = value.unicode_at(index)
+		if next_code == 0x6e:
+			result += "\n"
+		elif next_code == 0x72:
+			result += "\r"
+		elif next_code == 0x74:
+			result += "\t"
+		elif next_code == 0x5c:
+			result += "\\"
+		elif next_code == 0x22:
+			result += '"'
+		elif next_code == 0x78:
+			if index + 2 < length:
+				var hex_text: String = value.substr(index + 1, 2)
+				result += char(hex_text.hex_to_int())
+				index += 2
 		else:
-			result += ch
-			i += 1
+			result += char(next_code)
+		index += 1
+		chunk_start = index
+		index = value.find("\\", chunk_start)
+	if chunk_start < length:
+		result += value.substr(chunk_start, length - chunk_start)
 	return result
 
 
 static func unescape_bytes_text_format(value: String) -> PackedByteArray:
 	"""Unescape text format string directly to bytes."""
 	var result: PackedByteArray = PackedByteArray()
-	var i: int = 0
-	while i < value.length():
-		var ch: String = value[i]
-		if ch == "\\":
-			i += 1
-			if i >= value.length():
+	var length: int = value.length()
+	var index: int = 0
+	while index < length:
+		var code: int = value.unicode_at(index)
+		if code == 0x5c:
+			index += 1
+			if index >= length:
 				break
-			var next: String = value[i]
-			match next:
-				"n":  # \n
-					_append_byte(result, 0x0a)
-				"r":  # \r
-					_append_byte(result, 0x0d)
-				"t":  # \t
-					_append_byte(result, 0x09)
-				"\\":  # \
-					_append_byte(result, 0x5c)
-				'"':  # "
-					_append_byte(result, 0x22)
-				"x":
-					# \xHH hex escape - convert directly to byte
-					if i + 2 < value.length():
-						var hex: String = value.substr(i + 1, 2)
-						_append_byte(result, hex.hex_to_int())
-						i += 2
-				_:
-					# Unknown escape, just use the byte value of the character
-					_append_byte(result, next.unicode_at(0))
-			i += 1
+			var next_code: int = value.unicode_at(index)
+			if next_code == 0x6e:
+				_append_byte(result, 0x0a)
+			elif next_code == 0x72:
+				_append_byte(result, 0x0d)
+			elif next_code == 0x74:
+				_append_byte(result, 0x09)
+			elif next_code == 0x5c:
+				_append_byte(result, 0x5c)
+			elif next_code == 0x22:
+				_append_byte(result, 0x22)
+			elif next_code == 0x78:
+				if index + 2 < length:
+					var hex_text: String = value.substr(index + 1, 2)
+					_append_byte(result, hex_text.hex_to_int())
+					index += 2
+			else:
+				_append_byte(result, next_code)
+			index += 1
 		else:
-			# Regular character - append its byte value
-			_append_byte(result, ch.unicode_at(0))
-			i += 1
+			_append_byte(result, code)
+			index += 1
 	return result
 
 
 # Text format parsing utilities
 static func skip_whitespace(text: String, pos: int) -> int:
 	"""Skip whitespace and comments."""
-	while pos < text.length():
-		var ch: String = text[pos]
-		if ch in [" ", "\t", "\n", "\r"]:
+	var length: int = text.length()
+	while pos < length:
+		var code: int = text.unicode_at(pos)
+		if code == 0x20 or code == 0x09 or code == 0x0a or code == 0x0d:
 			pos += 1
-		elif ch == "#":
-			# Skip comment until end of line
-			while pos < text.length() and text[pos] != "\n":
+		elif code == 0x23:
+			pos += 1
+			while pos < length and text.unicode_at(pos) != 0x0a:
 				pos += 1
 		else:
 			break
 	return pos
 
 
+static func _is_identifier_code(code: int, allow_digit: bool) -> bool:
+	if code >= 0x61 and code <= 0x7a or code >= 0x41 and code <= 0x5a or code == 0x5f:
+		return true
+	if allow_digit and code >= 0x30 and code <= 0x39:
+		return true
+	return code >= 0x80 and char(code).is_valid_identifier()
+
+
 static func parse_identifier(text: String, pos: int) -> Dictionary[String, Variant]:
 	"""Parse identifier (field name or keyword)."""
+	var length: int = text.length()
 	var start: int = pos
-	while pos < text.length():
-		var ch: String = text[pos]
-		if ch.is_valid_identifier() or ch == "_" or pos > start and ch.is_valid_int():
-			pos += 1
-		else:
-			break
+	while pos < length and _is_identifier_code(text.unicode_at(pos), pos > start):
+		pos += 1
 	if pos == start:
 		return { "error": "Expected identifier" }
 	return { "value": text.substr(start, pos - start), "pos": pos }
 
 
+static func _skip_quoted_text(text: String, pos: int, length: int) -> int:
+	while pos < length:
+		var next_quote: int = text.find('"', pos)
+		if next_quote < 0:
+			return length
+		var next_escape: int = text.find("\\", pos)
+		if next_escape < 0 or next_escape > next_quote:
+			return next_quote + 1
+		pos = next_escape + 2
+	return length
+
+
+static func find_matching_brace(text: String, pos: int) -> int:
+	"""Find the index of the closing '}' matching an already-consumed opening '{'."""
+	var length: int = text.length()
+	var first_quote: int = text.find('"', pos)
+	var first_comment: int = text.find("#", pos)
+	var depth: int = 1
+	while pos < length:
+		var next_close: int = text.find("}", pos)
+		if next_close < 0:
+			return length
+		var next_open: int = text.find("{", pos)
+		var earliest: int = next_close
+		if next_open >= 0 and next_open < earliest:
+			earliest = next_open
+		if (
+				first_quote >= 0 and first_quote < earliest
+				or first_comment >= 0 and first_comment < earliest
+		):
+			var line_start: int = text.rfind("\n", earliest)
+			var line_pos: int = pos if line_start < pos else line_start + 1
+			if first_quote >= 0 and first_quote < line_pos:
+				first_quote = text.find('"', line_pos)
+			if first_comment >= 0 and first_comment < line_pos:
+				first_comment = text.find("#", line_pos)
+			if (
+					first_quote >= 0
+					and first_quote < earliest
+					and (first_comment < 0 or first_quote < first_comment)
+			):
+				pos = _skip_quoted_text(text, first_quote + 1, length)
+				continue
+			if first_comment >= 0 and first_comment < earliest:
+				var line_end: int = text.find("\n", first_comment + 1)
+				if line_end < 0:
+					return length
+				pos = line_end + 1
+				continue
+		if earliest == next_open:
+			depth += 1
+			pos = next_open + 1
+		else:
+			depth -= 1
+			if depth == 0:
+				return next_close
+			pos = next_close + 1
+	return length
+
+
 static func parse_string_literal(text: String, pos: int) -> Dictionary[String, Variant]:
 	"""Parse quoted string literal."""
-	if pos >= text.length() or text[pos] != '"':
+	var length: int = text.length()
+	if pos >= length or text.unicode_at(pos) != 0x22:
 		return { "error": "Expected string literal" }
-	pos += 1  # Skip opening quote
+	var content_start: int = pos + 1
+	var first_quote: int = text.find('"', content_start)
+	if first_quote < 0:
+		return { "error": "Unterminated string" }
+	var first_escape: int = text.find("\\", content_start)
+	if first_escape < 0 or first_escape > first_quote:
+		return {
+			"value": text.substr(content_start, first_quote - content_start),
+			"pos": first_quote + 1,
+		}
+	pos = first_escape
+	var chunk_start: int = content_start
 	var value: String = ""
-	while pos < text.length():
-		var ch: String = text[pos]
-		if ch == '"':
+	while pos < length:
+		var code: int = text.unicode_at(pos)
+		if code == 0x22:
+			if pos > chunk_start:
+				value += text.substr(chunk_start, pos - chunk_start)
+			return { "value": value, "pos": pos + 1 }
+		if code == 0x5c:
+			if pos > chunk_start:
+				value += text.substr(chunk_start, pos - chunk_start)
 			pos += 1
-			return { "value": value, "pos": pos }
-		if ch == "\\":
-			pos += 1
-			if pos >= text.length():
+			if pos >= length:
 				return { "error": "Unterminated string" }
-			var next: String = text[pos]
-			match next:
-				"n":
-					value += "\n"
-				"r":
-					value += "\r"
-				"t":
-					value += "\t"
-				"\\":
-					value += "\\"
-				'"':
-					value += '"'
-				"x":
-					if pos + 2 < text.length():
-						var hex: String = text.substr(pos + 1, 2)
-						value += char(hex.hex_to_int())
-						pos += 2
-				_:
-					value += next
+			var next_code: int = text.unicode_at(pos)
+			if next_code == 0x6e:
+				value += "\n"
+			elif next_code == 0x72:
+				value += "\r"
+			elif next_code == 0x74:
+				value += "\t"
+			elif next_code == 0x5c:
+				value += "\\"
+			elif next_code == 0x22:
+				value += '"'
+			elif next_code == 0x78:
+				if pos + 2 < length:
+					var hex_text: String = text.substr(pos + 1, 2)
+					value += char(hex_text.hex_to_int())
+					pos += 2
+			else:
+				value += char(next_code)
 			pos += 1
+			chunk_start = pos
 		else:
-			value += ch
 			pos += 1
 	return { "error": "Unterminated string" }
 
 
+static func _match_special_float(
+		text: String,
+		pos: int,
+		length: int,
+		negative: bool
+) -> NumberParseResult:
+	if pos + 2 >= length:
+		return null
+	var lead_code: int = text.unicode_at(pos)
+	if lead_code == 0x69 and text.unicode_at(pos + 1) == 0x6e and text.unicode_at(pos + 2) == 0x66:
+		return NumberParseResult.from_float(-INF if negative else INF, pos + 3)
+	if lead_code == 0x6e and text.unicode_at(pos + 1) == 0x61 and text.unicode_at(pos + 2) == 0x6e:
+		return NumberParseResult.from_float(NAN, pos + 3)
+	return null
+
+
 static func parse_number(text: String, pos: int) -> NumberParseResult:
 	"""Parse number (int or float)."""
+	var length: int = text.length()
 	var start: int = pos
-	# Handle negative sign
-	if pos < text.length() and text[pos] in ["-", "+"]:
-		pos += 1
-	# Check for special float values
-	if pos + 2 < text.length():
-		var substr: String = text.substr(pos, 3)
-		if substr == "inf":
-			return NumberParseResult.from_float(INF if text[start] != "-" else -INF, pos + 3)
-		if substr == "nan":
-			return NumberParseResult.from_float(NAN, pos + 3)
-	# Parse digits
+	var negative: bool = false
+	var has_sign: bool = false
+	if pos < length:
+		var sign_code: int = text.unicode_at(pos)
+		if sign_code == 0x2d:
+			negative = true
+			has_sign = true
+			pos += 1
+		elif sign_code == 0x2b:
+			has_sign = true
+			pos += 1
+	var special: NumberParseResult = _match_special_float(text, pos, length, negative)
+	if special != null:
+		return special
+	var digit_start: int = pos
 	var has_dot: bool = false
 	var has_exp: bool = false
-	while pos < text.length():
-		var ch: String = text[pos]
-		if ch.is_valid_int():
+	var accumulator: int = 0
+	while pos < length:
+		var code: int = text.unicode_at(pos)
+		if code >= 0x30 and code <= 0x39:
+			if not has_dot and not has_exp and pos - digit_start < 18:
+				accumulator = accumulator * 10 + (code - 0x30)
 			pos += 1
-		elif ch == "." and not has_dot and not has_exp:
+		elif code == 0x2e and not has_dot and not has_exp:
 			has_dot = true
 			pos += 1
-		elif ch in ["e", "E"] and not has_exp:
+		elif (code == 0x65 or code == 0x45) and not has_exp:
 			has_exp = true
 			pos += 1
-			if pos < text.length() and text[pos] in ["+", "-"]:
-				pos += 1
+			if pos < length:
+				var exp_sign: int = text.unicode_at(pos)
+				if exp_sign == 0x2b or exp_sign == 0x2d:
+					pos += 1
 		else:
 			break
-	if pos == start or pos == start + 1 and text[start] in ["-", "+"]:
+	if pos == start or has_sign and pos == start + 1:
 		return NumberParseResult.from_error("Expected number")
-	var num_str: String = text.substr(start, pos - start)
+	if not has_dot and not has_exp and pos - digit_start <= 18:
+		return NumberParseResult.from_int(-accumulator if negative else accumulator, pos)
+	var number_text: String = text.substr(start, pos - start)
 	if has_dot or has_exp:
-		return NumberParseResult.from_float(float(num_str), pos)
-	return NumberParseResult.from_int(int(num_str), pos)
+		return NumberParseResult.from_float(float(number_text), pos)
+	return NumberParseResult.from_int(int(number_text), pos)

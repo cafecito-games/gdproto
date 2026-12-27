@@ -29,6 +29,8 @@ type fromBytesRangeLocals struct {
 	startParam    string
 	endParam      string
 	entryEndLocal string
+	entryTagLocal string
+	rawByteLocal  string
 }
 
 func allocateFromBytesRangeLocals(declarationNamespace map[string]bool) fromBytesRangeLocals {
@@ -38,10 +40,16 @@ func allocateFromBytesRangeLocals(declarationNamespace map[string]bool) fromByte
 	endParam := allocateCollisionSafeLocal("end", declarationNamespace, enclosing)
 	enclosing = append(enclosing, endParam)
 	entryEndLocal := allocateCollisionSafeLocal("entry_end", declarationNamespace, enclosing)
+	enclosing = append(enclosing, entryEndLocal)
+	entryTagLocal := allocateCollisionSafeLocal("entry_tag", declarationNamespace, enclosing)
+	enclosing = append(enclosing, entryTagLocal)
+	rawByteLocal := allocateCollisionSafeLocal("raw_byte", declarationNamespace, enclosing)
 	return fromBytesRangeLocals{
 		startParam:    startParam,
 		endParam:      endParam,
 		entryEndLocal: entryEndLocal,
+		entryTagLocal: entryTagLocal,
+		rawByteLocal:  rawByteLocal,
 	}
 }
 
@@ -101,6 +109,45 @@ func (g *generator) decodeVarintGuard(bufferName, offsetName, limitName, errorCo
 	}
 }
 
+// decodeInlineVarintInto emits a 1-byte `< 0x80` inline fast path that stores
+// the decoded varint in targetLocal and advances offsetName, falling back to
+// the shared base-class multi-byte decoder only when the continuation bit is
+// set. When boundsAlreadyChecked is false, `offsetName >= limitName` is checked
+// before reading `bufferName[offsetName]`.
+func (g *generator) decodeInlineVarintInto(
+	bufferName, offsetName, limitName, targetLocal, errorCode string,
+	boundsAlreadyChecked bool,
+) []gdast.Statement {
+	statements := make([]gdast.Statement, 0, 3)
+	if !boundsAlreadyChecked {
+		statements = append(statements, gdast.IfStatement{
+			Condition: gdast.Ge(gdast.V(offsetName), gdast.V(limitName)),
+			Body: []gdast.Statement{
+				gdast.Ret(protobufErrorExpression(errorCode)),
+			},
+		})
+	}
+	statements = append(statements,
+		gdast.Var(
+			targetLocal,
+			"int",
+			gdast.Subscript{Object: gdast.V(bufferName), Key: gdast.V(offsetName)},
+		),
+		gdast.IfStatement{
+			Condition: gdast.Lt(gdast.V(targetLocal), gdast.Hex(0x80)),
+			Body: []gdast.Statement{
+				gdast.Assign(offsetName, gdast.Lit(1), "+="),
+			},
+			ElseBody: []gdast.Statement{
+				g.decodeVarintGuard(bufferName, offsetName, limitName, errorCode),
+				gdast.Assign(targetLocal, gdast.V(g.varintValueName())),
+				gdast.Assign(offsetName, gdast.V(g.varintSizeName()), "+="),
+			},
+		},
+	)
+	return statements
+}
+
 // generateFromBytes builds the public `from_bytes` method as a thin delegation
 // to the private range-decoding entry point over the entire buffer.
 func (g *generator) generateFromBytes(rangeMethodName string) gdast.Function {
@@ -147,7 +194,7 @@ func (g *generator) generateFromBytesRange(
 	}
 
 	locals := allocateFromBytesRangeLocals(declarationNamespace)
-	rangeNamespace := make(map[string]bool, len(declarationNamespace)+3)
+	rangeNamespace := make(map[string]bool, len(declarationNamespace)+5)
 	for identifier, active := range declarationNamespace {
 		if active {
 			rangeNamespace[identifier] = true
@@ -156,6 +203,8 @@ func (g *generator) generateFromBytesRange(
 	rangeNamespace[locals.startParam] = true
 	rangeNamespace[locals.endParam] = true
 	rangeNamespace[locals.entryEndLocal] = true
+	rangeNamespace[locals.entryTagLocal] = true
+	rangeNamespace[locals.rawByteLocal] = true
 
 	body := []gdast.Statement{
 		gdast.Var("offset", "int", gdast.V(locals.startParam)),
@@ -172,7 +221,7 @@ func (g *generator) generateFromBytesRange(
 	for _, f := range m.Fields {
 		cases = append(cases, gdast.MatchCase{
 			Pattern: strconv.Itoa(f.Number),
-			Body:    g.fieldDeserialization(f, nil, locals.endParam),
+			Body:    g.fieldDeserialization(f, nil, locals),
 		})
 	}
 	for _, mf := range m.Maps {
@@ -190,7 +239,7 @@ func (g *generator) generateFromBytesRange(
 			transition := g.newOneofTransition(o, f, rangeNamespace)
 			cases = append(cases, gdast.MatchCase{
 				Pattern: strconv.Itoa(f.Number),
-				Body:    g.fieldDeserialization(f, transition, locals.endParam),
+				Body:    g.fieldDeserialization(f, transition, locals),
 			})
 		}
 	}
@@ -229,21 +278,36 @@ func (g *generator) generateFromBytesRange(
 }
 
 // tagReadingStatements emits the prelude inside the while-loop that reads a
-// single field tag into `tag` and advances `offset`.
+// single field tag into `tag` and advances `offset`. Because `offset < end`
+// holds at the top of the loop, single-byte tags (fields 1..15) decode inline
+// without a method call.
 func (g *generator) tagReadingStatements(endParam string) []gdast.Statement {
-	return []gdast.Statement{
+	statements := []gdast.Statement{
 		gdast.Comment{Text: "Read field tag"},
-		g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
-		gdast.Var("tag", "int", gdast.V(g.varintValueName())),
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-		gdast.EmptyLine{},
 	}
+	statements = append(statements, g.decodeInlineVarintInto("data", "offset", endParam, "tag", "VARINT_NOT_FOUND", true)...)
+	statements = append(statements, gdast.EmptyLine{})
+	return statements
 }
 
 // skipUnknownFieldMatch builds the nested match-on-wire-type block that
 // advances `offset` past an unknown field's payload while enforcing the range
 // `end` boundary.
 func (g *generator) skipUnknownFieldMatch(endParam string) gdast.MatchStatement {
+	lengthDelimitedBody := g.decodeInlineVarintInto("data", "offset", endParam, "length", "LENGTH_DELIMITED_SIZE_NOT_FOUND", false)
+	lengthDelimitedBody = append(lengthDelimitedBody,
+		gdast.IfStatement{
+			Condition: gdast.Or(
+				gdast.Lt(gdast.V("length"), gdast.Lit(0)),
+				gdast.Gt(gdast.V("length"), gdast.Sub(gdast.V(endParam), gdast.V("offset"))),
+			),
+			Body: []gdast.Statement{
+				gdast.Ret(protobufErrorExpression("LENGTH_DELIMITED_SIZE_MISMATCH")),
+			},
+		},
+		gdast.Assign("offset", gdast.V("length"), "+="),
+	)
+
 	return gdast.MatchStatement{
 		Expression: gdast.BinaryOp{Left: gdast.V("tag"), Op: "&", Right: gdast.Hex(0x7)},
 		Cases: []gdast.MatchCase{
@@ -251,8 +315,19 @@ func (g *generator) skipUnknownFieldMatch(endParam string) gdast.MatchStatement 
 				Pattern: "0",
 				Comment: "Varint",
 				Body: []gdast.Statement{
-					g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
-					gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
+					gdast.IfStatement{
+						Condition: gdast.And(
+							gdast.Lt(gdast.V("offset"), gdast.V(endParam)),
+							gdast.Lt(gdast.Subscript{Object: gdast.V("data"), Key: gdast.V("offset")}, gdast.Hex(0x80)),
+						),
+						Body: []gdast.Statement{
+							gdast.Assign("offset", gdast.Lit(1), "+="),
+						},
+						ElseBody: []gdast.Statement{
+							g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
+							gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
+						},
+					},
 				},
 			},
 			{
@@ -271,20 +346,7 @@ func (g *generator) skipUnknownFieldMatch(endParam string) gdast.MatchStatement 
 			{
 				Pattern: "2",
 				Comment: "Length-delimited",
-				Body: []gdast.Statement{
-					g.decodeVarintGuard("data", "offset", endParam, "LENGTH_DELIMITED_SIZE_NOT_FOUND"),
-					gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-					gdast.IfStatement{
-						Condition: gdast.Or(
-							gdast.Lt(gdast.V(g.varintValueName()), gdast.Lit(0)),
-							gdast.Gt(gdast.V(g.varintValueName()), gdast.Sub(gdast.V(endParam), gdast.V("offset"))),
-						),
-						Body: []gdast.Statement{
-							gdast.Ret(protobufErrorExpression("LENGTH_DELIMITED_SIZE_MISMATCH")),
-						},
-					},
-					gdast.Assign("offset", gdast.V(g.varintValueName()), "+="),
-				},
+				Body:    lengthDelimitedBody,
 			},
 			{
 				Pattern: "5",
@@ -311,12 +373,16 @@ func (g *generator) skipUnknownFieldMatch(endParam string) gdast.MatchStatement 
 
 // fieldDeserialization emits the body of a single match case, including the
 // leading comment, for a regular, oneof, or repeated field.
-func (g *generator) fieldDeserialization(f *ast.Field, transition *oneofTransition, endParam string) []gdast.Statement {
+func (g *generator) fieldDeserialization(
+	f *ast.Field,
+	transition *oneofTransition,
+	locals fromBytesRangeLocals,
+) []gdast.Statement {
 	out := []gdast.Statement{gdast.Comment{Text: fmt.Sprintf("Field %s", f.Name)}}
 	if f.Repeated {
-		out = append(out, g.repeatedFieldDeserialization(f, endParam)...)
+		out = append(out, g.repeatedFieldDeserialization(f, locals)...)
 	} else {
-		out = append(out, g.singleFieldDeserialization(f, transition, endParam)...)
+		out = append(out, g.singleFieldDeserialization(f, transition, locals)...)
 		if tracksScalarPresence(f) {
 			out = append(out, gdast.Assign(g.presenceVar(f), gdast.Lit(true)))
 		}
@@ -331,70 +397,63 @@ func (g *generator) fieldDeserialization(f *ast.Field, transition *oneofTransiti
 func (g *generator) singleFieldDeserialization(
 	f *ast.Field,
 	transition *oneofTransition,
-	endParam string,
+	locals fromBytesRangeLocals,
 ) []gdast.Statement {
 	fieldVar := g.fieldStorageVar(f)
 	if transition != nil {
 		fieldVar = transition.storageVar
 	}
 	if g.isEnumField(f) {
-		return g.enumVarintAssign(fieldVar, g.renderedFieldType(f), transition, endParam)
+		return g.enumVarintAssign(fieldVar, g.renderedFieldType(f), transition, locals)
 	}
 	switch f.FieldType {
 	case "int32", "int64", "uint32", "uint64", "bool":
-		return g.varintAssign(fieldVar, f.FieldType == "bool", transition, endParam)
+		return g.varintAssign(fieldVar, f.FieldType == "bool", transition, locals)
 	case "sint32":
-		return g.zigzag32Assign(fieldVar, transition, endParam)
+		return g.zigzag32Assign(fieldVar, transition, locals)
 	case "sint64":
-		return g.zigzag64Assign(fieldVar, transition, endParam)
+		return g.zigzag64Assign(fieldVar, transition, locals)
 	case "float":
-		return fixedAssign(fieldVar, "decode_float", 4, transition, endParam)
+		return fixedAssign(fieldVar, "decode_float", 4, transition, locals.endParam)
 	case "double":
-		return fixedAssign(fieldVar, "decode_double", 8, transition, endParam)
+		return fixedAssign(fieldVar, "decode_double", 8, transition, locals.endParam)
 	case "fixed32":
-		return fixedAssign(fieldVar, "decode_u32", 4, transition, endParam)
+		return fixedAssign(fieldVar, "decode_u32", 4, transition, locals.endParam)
 	case "sfixed32":
-		return fixedAssign(fieldVar, "decode_s32", 4, transition, endParam)
+		return fixedAssign(fieldVar, "decode_s32", 4, transition, locals.endParam)
 	case "fixed64":
-		return fixedAssign(fieldVar, "decode_u64", 8, transition, endParam)
+		return fixedAssign(fieldVar, "decode_u64", 8, transition, locals.endParam)
 	case "sfixed64":
-		return fixedAssign(fieldVar, "decode_s64", 8, transition, endParam)
+		return fixedAssign(fieldVar, "decode_s64", 8, transition, locals.endParam)
 	case "string":
-		return g.stringAssign(fieldVar, transition, endParam)
+		return g.stringAssign(fieldVar, transition, locals.endParam)
 	case "bytes":
-		return g.bytesAssign(fieldVar, transition, endParam)
+		return g.bytesAssign(fieldVar, transition, locals.endParam)
 	default:
 		typeName := g.renderedFieldType(f)
-		return g.messageAssign(fieldVar, typeName, g.fieldRangeMethodName(f), transition, endParam)
+		return g.messageAssign(fieldVar, typeName, g.fieldRangeMethodName(f), transition, locals.endParam)
 	}
 }
 
 // repeatedFieldDeserialization decodes a repeated field. Numeric (varint /
 // fixed) types must accept either packed or unpacked encodings; string,
 // bytes, and message types are always length-delimited per element.
-func (g *generator) repeatedFieldDeserialization(f *ast.Field, endParam string) []gdast.Statement {
+func (g *generator) repeatedFieldDeserialization(f *ast.Field, locals fromBytesRangeLocals) []gdast.Statement {
 	fieldVar := g.fieldStorageVar(f)
 	switch f.FieldType {
 	case "string":
-		return g.repeatedStringAppend(fieldVar, endParam)
+		return g.repeatedStringAppend(fieldVar, locals.endParam)
 	case "bytes":
-		return g.repeatedBytesAppend(fieldVar, endParam)
+		return g.repeatedBytesAppend(fieldVar, locals.endParam)
 	default:
 		if _, ok := scalarTypeMap[f.FieldType]; ok {
-			// Numeric scalar - covers varint, zigzag, fixed widths.
-			return g.repeatedNumericPackedOrUnpacked(fieldVar, f.FieldType, endParam)
+			return g.repeatedNumericPackedOrUnpacked(fieldVar, f.FieldType, locals)
 		}
 		if f.IsEnum {
-			// Repeated enum is wire-compatible with repeated int32, so it
-			// shares the packed-or-unpacked varint path. Without this, the
-			// generator falls through to the message branch and emits
-			// EnumName.new() / from_bytes(), which Godot rejects. The append
-			// is wrapped with `as <EnumType>` so Array[EnumType] is satisfied
-			// without an INT_AS_ENUM_WITHOUT_CAST warning.
-			return g.repeatedEnumPackedOrUnpacked(fieldVar, g.renderedFieldType(f), endParam)
+			return g.repeatedEnumPackedOrUnpacked(fieldVar, g.renderedFieldType(f), locals)
 		}
 		typeName := g.renderedFieldType(f)
-		return g.repeatedMessageAppend(fieldVar, typeName, g.fieldRangeMethodName(f), endParam)
+		return g.repeatedMessageAppend(fieldVar, typeName, g.fieldRangeMethodName(f), locals.endParam)
 	}
 }
 
@@ -404,20 +463,17 @@ func (g *generator) repeatedFieldDeserialization(f *ast.Field, endParam string) 
 func (g *generator) enumVarintAssign(
 	fieldVar, enumType string,
 	transition *oneofTransition,
-	endParam string,
+	locals fromBytesRangeLocals,
 ) []gdast.Statement {
-	statements := []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
-	}
+	statements := g.decodeInlineVarintInto("data", "offset", locals.endParam, locals.rawByteLocal, "VARINT_NOT_FOUND", false)
 	if transition != nil {
 		statements = append(statements, transition.statement())
 	}
 	statements = append(statements,
 		gdast.Assign(fieldVar, gdast.TypeCast{
-			Value:    gdast.V(g.varintValueName()),
+			Value:    gdast.V(locals.rawByteLocal),
 			TypeName: enumType,
 		}),
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
 	)
 	return statements
 }
@@ -428,22 +484,17 @@ func (g *generator) varintAssign(
 	fieldVar string,
 	asBool bool,
 	transition *oneofTransition,
-	endParam string,
+	locals fromBytesRangeLocals,
 ) []gdast.Statement {
-	statements := []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
-	}
+	statements := g.decodeInlineVarintInto("data", "offset", locals.endParam, locals.rawByteLocal, "VARINT_NOT_FOUND", false)
 	if transition != nil {
 		statements = append(statements, transition.statement())
 	}
-	var valueExpression gdast.Expression = gdast.V(g.varintValueName())
+	var valueExpression gdast.Expression = gdast.V(locals.rawByteLocal)
 	if asBool {
 		valueExpression = gdast.Ne(valueExpression, gdast.Lit(0))
 	}
-	statements = append(statements,
-		gdast.Assign(fieldVar, valueExpression),
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-	)
+	statements = append(statements, gdast.Assign(fieldVar, valueExpression))
 	return statements
 }
 
@@ -471,17 +522,14 @@ func zigzag32DecodeExpression(varintVariableName string) gdast.Expression {
 func (g *generator) zigzag32Assign(
 	fieldVar string,
 	transition *oneofTransition,
-	endParam string,
+	locals fromBytesRangeLocals,
 ) []gdast.Statement {
-	statements := []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
-	}
+	statements := g.decodeInlineVarintInto("data", "offset", locals.endParam, locals.rawByteLocal, "VARINT_NOT_FOUND", false)
 	if transition != nil {
 		statements = append(statements, transition.statement())
 	}
 	statements = append(statements,
-		gdast.Assign(fieldVar, zigzag32DecodeExpression(g.varintValueName())),
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
+		gdast.Assign(fieldVar, zigzag32DecodeExpression(locals.rawByteLocal)),
 	)
 	return statements
 }
@@ -491,11 +539,9 @@ func (g *generator) zigzag32Assign(
 func (g *generator) zigzag64Assign(
 	fieldVar string,
 	transition *oneofTransition,
-	endParam string,
+	locals fromBytesRangeLocals,
 ) []gdast.Statement {
-	statements := []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", endParam, "VARINT_NOT_FOUND"),
-	}
+	statements := g.decodeInlineVarintInto("data", "offset", locals.endParam, locals.rawByteLocal, "VARINT_NOT_FOUND", false)
 	if transition != nil {
 		statements = append(statements, transition.statement())
 	}
@@ -504,10 +550,9 @@ func (g *generator) zigzag64Assign(
 			fieldVar,
 			gdast.Call(
 				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_zigzag64"),
-				gdast.V(g.varintValueName()),
+				gdast.V(locals.rawByteLocal),
 			),
 		),
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
 	)
 	return statements
 }
@@ -651,10 +696,8 @@ func (g *generator) lengthPrefixDecode(endParam string) []gdast.Statement {
 }
 
 func (g *generator) bufferLengthPrefixDecode(bufferName, offsetName, limitName, lengthVariableName string) []gdast.Statement {
-	return []gdast.Statement{
-		g.decodeVarintGuard(bufferName, offsetName, limitName, "LENGTH_DELIMITED_SIZE_NOT_FOUND"),
-		gdast.Assign(offsetName, gdast.V(g.varintSizeName()), "+="),
-		gdast.Var(lengthVariableName, "int", gdast.V(g.varintValueName())),
+	statements := g.decodeInlineVarintInto(bufferName, offsetName, limitName, lengthVariableName, "LENGTH_DELIMITED_SIZE_NOT_FOUND", false)
+	statements = append(statements,
 		gdast.IfStatement{
 			Condition: gdast.Or(
 				gdast.Lt(gdast.V(lengthVariableName), gdast.Lit(0)),
@@ -667,7 +710,8 @@ func (g *generator) bufferLengthPrefixDecode(bufferName, offsetName, limitName, 
 				gdast.Ret(protobufErrorExpression("LENGTH_DELIMITED_SIZE_MISMATCH")),
 			},
 		},
-	}
+	)
+	return statements
 }
 
 // repeatedStringAppend appends a single decoded string to a repeated field's
@@ -756,10 +800,8 @@ func (g *generator) packedOrUnpackedRepeatedDecode(
 	packedElement, unpackedElement []gdast.Statement,
 	endParam, packedOverrunError string,
 ) []gdast.Statement {
-	packedBody := []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", endParam, "LENGTH_DELIMITED_SIZE_NOT_FOUND"),
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-		gdast.Var("length", "int", gdast.V(g.varintValueName())),
+	packedBody := g.decodeInlineVarintInto("data", "offset", endParam, "length", "LENGTH_DELIMITED_SIZE_NOT_FOUND", false)
+	packedBody = append(packedBody,
 		gdast.IfStatement{
 			Condition: gdast.Lt(gdast.V("length"), gdast.Lit(0)),
 			Body: []gdast.Statement{
@@ -780,7 +822,7 @@ func (g *generator) packedOrUnpackedRepeatedDecode(
 			Condition: gdast.Lt(gdast.V("offset"), gdast.V("end_offset")),
 			Body:      packedElement,
 		},
-	}
+	)
 	return []gdast.Statement{
 		gdast.IfStatement{
 			Condition: gdast.Eq(
@@ -797,59 +839,70 @@ func (g *generator) packedOrUnpackedRepeatedDecode(
 // packed-or-unpacked varint shape as repeated int32, but casts each appended
 // value to the field's enum type so Array[EnumType] does not trigger the
 // INT_AS_ENUM_WITHOUT_CAST warning.
-func (g *generator) repeatedEnumPackedOrUnpacked(fieldVar, enumType, endParam string) []gdast.Statement {
+func (g *generator) repeatedEnumPackedOrUnpacked(
+	fieldVar, enumType string,
+	locals fromBytesRangeLocals,
+) []gdast.Statement {
 	return g.packedOrUnpackedRepeatedDecode(
-		g.enumVarintAppend(fieldVar, enumType, "end_offset"),
-		g.enumVarintAppend(fieldVar, enumType, endParam),
-		endParam,
+		g.enumVarintAppend(fieldVar, enumType, "end_offset", locals.rawByteLocal, true),
+		g.enumVarintAppend(fieldVar, enumType, locals.endParam, locals.rawByteLocal, false),
+		locals.endParam,
 		"VARINT_NOT_FOUND",
 	)
 }
 
 // enumVarintAppend decodes a single varint bounded by limitName and appends it
 // to fieldVar cast to the enum type.
-func (g *generator) enumVarintAppend(fieldVar, enumType, limitName string) []gdast.Statement {
-	return []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", limitName, "VARINT_NOT_FOUND"),
+func (g *generator) enumVarintAppend(
+	fieldVar, enumType, limitName, rawByteLocal string,
+	boundsAlreadyChecked bool,
+) []gdast.Statement {
+	statements := g.decodeInlineVarintInto("data", "offset", limitName, rawByteLocal, "VARINT_NOT_FOUND", boundsAlreadyChecked)
+	statements = append(statements,
 		gdast.ExpressionStatement{
 			Expression: gdast.Call(
 				gdast.Attr(gdast.V(fieldVar), "append"),
 				gdast.TypeCast{
-					Value:    gdast.V(g.varintValueName()),
+					Value:    gdast.V(rawByteLocal),
 					TypeName: enumType,
 				},
 			),
 		},
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-	}
+	)
+	return statements
 }
 
 // repeatedNumericPackedOrUnpacked handles a repeated numeric field by
 // branching on the wire type at runtime: a length-delimited tag means a
 // packed payload (a nested while-loop drains it bounded by `end_offset`), and
 // any other wire type means a single unpacked value bounded by endParam.
-func (g *generator) repeatedNumericPackedOrUnpacked(fieldVar, protoType, endParam string) []gdast.Statement {
+func (g *generator) repeatedNumericPackedOrUnpacked(
+	fieldVar, protoType string,
+	locals fromBytesRangeLocals,
+) []gdast.Statement {
 	return g.packedOrUnpackedRepeatedDecode(
-		g.packedElementDecode(fieldVar, protoType, "end_offset"),
-		g.singleNumericAppend(fieldVar, protoType, endParam),
-		endParam,
+		g.numericAppend(fieldVar, protoType, "end_offset", locals.rawByteLocal, true),
+		g.numericAppend(fieldVar, protoType, locals.endParam, locals.rawByteLocal, false),
+		locals.endParam,
 		packedOverrunErrorForType(protoType),
 	)
 }
 
-// packedElementDecode emits the body of the inner while-loop that drains a
-// packed numeric repeated field bounded by limitName, appending each element
-// to fieldVar.
-func (g *generator) packedElementDecode(fieldVar, protoType, limitName string) []gdast.Statement {
+// numericAppend emits the decode-and-append statements for one repeated
+// numeric element bounded by limitName.
+func (g *generator) numericAppend(
+	fieldVar, protoType, limitName, rawByteLocal string,
+	boundsAlreadyChecked bool,
+) []gdast.Statement {
 	switch protoType {
 	case "int32", "int64", "uint32", "uint64":
-		return g.varintAppend(fieldVar, false, limitName)
+		return g.varintAppend(fieldVar, false, limitName, rawByteLocal, boundsAlreadyChecked)
 	case "bool":
-		return g.varintAppend(fieldVar, true, limitName)
+		return g.varintAppend(fieldVar, true, limitName, rawByteLocal, boundsAlreadyChecked)
 	case "sint32":
-		return g.zigzag32Append(fieldVar, limitName)
+		return g.zigzag32Append(fieldVar, limitName, rawByteLocal, boundsAlreadyChecked)
 	case "sint64":
-		return g.zigzag64Append(fieldVar, limitName)
+		return g.zigzag64Append(fieldVar, limitName, rawByteLocal, boundsAlreadyChecked)
 	case "float":
 		return fixedAppend(fieldVar, "decode_float", 4, limitName)
 	case "double":
@@ -866,60 +919,64 @@ func (g *generator) packedElementDecode(fieldVar, protoType, limitName string) [
 	return nil
 }
 
-// singleNumericAppend decodes one numeric value of the given protoType bounded
-// by limitName and appends it to fieldVar; used for the unpacked branch of a
-// repeated field.
-func (g *generator) singleNumericAppend(fieldVar, protoType, limitName string) []gdast.Statement {
-	return g.packedElementDecode(fieldVar, protoType, limitName)
-}
-
 // varintAppend decodes a single varint bounded by limitName and appends it to
 // fieldVar. When asBool, the value is converted with `!= 0`.
-func (g *generator) varintAppend(fieldVar string, asBool bool, limitName string) []gdast.Statement {
-	var valueExpression gdast.Expression = gdast.V(g.varintValueName())
+func (g *generator) varintAppend(
+	fieldVar string,
+	asBool bool,
+	limitName, rawByteLocal string,
+	boundsAlreadyChecked bool,
+) []gdast.Statement {
+	var valueExpression gdast.Expression = gdast.V(rawByteLocal)
 	if asBool {
 		valueExpression = gdast.Ne(valueExpression, gdast.Lit(0))
 	}
-	return []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", limitName, "VARINT_NOT_FOUND"),
+	statements := g.decodeInlineVarintInto("data", "offset", limitName, rawByteLocal, "VARINT_NOT_FOUND", boundsAlreadyChecked)
+	statements = append(statements,
 		gdast.ExpressionStatement{
 			Expression: gdast.Call(gdast.Attr(gdast.V(fieldVar), "append"), valueExpression),
 		},
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-	}
+	)
+	return statements
 }
 
 // zigzag32Append decodes a varint bounded by limitName, applies the inline
 // 32-bit zig-zag transform, and appends the result to fieldVar.
-func (g *generator) zigzag32Append(fieldVar, limitName string) []gdast.Statement {
-	return []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", limitName, "VARINT_NOT_FOUND"),
+func (g *generator) zigzag32Append(
+	fieldVar, limitName, rawByteLocal string,
+	boundsAlreadyChecked bool,
+) []gdast.Statement {
+	statements := g.decodeInlineVarintInto("data", "offset", limitName, rawByteLocal, "VARINT_NOT_FOUND", boundsAlreadyChecked)
+	statements = append(statements,
 		gdast.ExpressionStatement{
 			Expression: gdast.Call(
 				gdast.Attr(gdast.V(fieldVar), "append"),
-				zigzag32DecodeExpression(g.varintValueName()),
+				zigzag32DecodeExpression(rawByteLocal),
 			),
 		},
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-	}
+	)
+	return statements
 }
 
 // zigzag64Append decodes a varint bounded by limitName, applies the 64-bit
 // zig-zag transform, and appends the result to fieldVar.
-func (g *generator) zigzag64Append(fieldVar, limitName string) []gdast.Statement {
-	return []gdast.Statement{
-		g.decodeVarintGuard("data", "offset", limitName, "VARINT_NOT_FOUND"),
+func (g *generator) zigzag64Append(
+	fieldVar, limitName, rawByteLocal string,
+	boundsAlreadyChecked bool,
+) []gdast.Statement {
+	statements := g.decodeInlineVarintInto("data", "offset", limitName, rawByteLocal, "VARINT_NOT_FOUND", boundsAlreadyChecked)
+	statements = append(statements,
 		gdast.ExpressionStatement{
 			Expression: gdast.Call(
 				gdast.Attr(gdast.V(fieldVar), "append"),
 				gdast.Call(
 					gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_zigzag64"),
-					gdast.V(g.varintValueName()),
+					gdast.V(rawByteLocal),
 				),
 			),
 		},
-		gdast.Assign("offset", gdast.V(g.varintSizeName()), "+="),
-	}
+	)
+	return statements
 }
 
 // fixedAppend decodes a fixed-width numeric value directly from `data` bounded
@@ -962,7 +1019,7 @@ func (g *generator) mapFieldDeserialization(mf *ast.MapField, locals fromBytesRa
 		gdast.EmptyLine{},
 		gdast.WhileStatement{
 			Condition: gdast.Lt(gdast.V("entry_offset"), gdast.V(locals.entryEndLocal)),
-			Body:      g.mapEntryLoopBody(mf, locals.entryEndLocal),
+			Body:      g.mapEntryLoopBody(mf, locals),
 		},
 		gdast.EmptyLine{},
 		gdast.Assign(
@@ -975,21 +1032,20 @@ func (g *generator) mapFieldDeserialization(mf *ast.MapField, locals fromBytesRa
 }
 
 // mapEntryLoopBody emits the inner while-loop body that reads one entry tag
-// from `data` bounded by entryEndLocal and dispatches to either the key or
-// value decoder.
-func (g *generator) mapEntryLoopBody(mf *ast.MapField, entryEndLocal string) []gdast.Statement {
-	return []gdast.Statement{
-		g.decodeVarintGuard("data", "entry_offset", entryEndLocal, "VARINT_NOT_FOUND"),
-		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
+// from `data` bounded by locals.entryEndLocal and dispatches to either the key
+// or value decoder.
+func (g *generator) mapEntryLoopBody(mf *ast.MapField, locals fromBytesRangeLocals) []gdast.Statement {
+	statements := g.decodeInlineVarintInto("data", "entry_offset", locals.entryEndLocal, locals.entryTagLocal, "VARINT_NOT_FOUND", true)
+	statements = append(statements,
 		gdast.EmptyLine{},
 		gdast.MatchStatement{
-			Expression: gdast.BinaryOp{Left: gdast.V(g.varintValueName()), Op: ">>", Right: gdast.Lit(3)},
+			Expression: gdast.BinaryOp{Left: gdast.V(locals.entryTagLocal), Op: ">>", Right: gdast.Lit(3)},
 			Cases: []gdast.MatchCase{
 				{
 					Pattern: "1",
 					Body: append(
 						[]gdast.Statement{gdast.Comment{Text: "Entry key"}},
-						g.mapEntryDecode("map_key", mf.KeyType, false, gdscriptScalarType(mf.KeyType), "", entryEndLocal)...,
+						g.mapEntryDecode("map_key", mf.KeyType, false, gdscriptScalarType(mf.KeyType), "", locals)...,
 					),
 				},
 				{
@@ -1002,98 +1058,98 @@ func (g *generator) mapEntryLoopBody(mf *ast.MapField, entryEndLocal string) []g
 							mf.ValueIsEnum,
 							g.gRenderedMapType(mf),
 							g.mapValueRangeMethodName(mf),
-							entryEndLocal,
+							locals,
 						)...,
 					),
 				},
 			},
 		},
-	}
+	)
+	return statements
 }
 
 // mapEntryDecode produces the inline decode for a single map-entry field,
-// reading directly from `data`/`entry_offset` bounded by entryEndLocal and
-// assigning into target.
+// reading directly from `data`/`entry_offset` bounded by locals.entryEndLocal
+// and assigning into target.
 func (g *generator) mapEntryDecode(
 	target, protoType string,
 	isEnum bool,
-	renderedType, childRangeMethod, entryEndLocal string,
+	renderedType, childRangeMethod string,
+	locals fromBytesRangeLocals,
 ) []gdast.Statement {
 	if isEnum {
-		return []gdast.Statement{
-			g.decodeVarintGuard("data", "entry_offset", entryEndLocal, "VARINT_NOT_FOUND"),
+		statements := g.decodeInlineVarintInto("data", "entry_offset", locals.entryEndLocal, locals.rawByteLocal, "VARINT_NOT_FOUND", false)
+		statements = append(statements,
 			gdast.Assign(target, gdast.TypeCast{
-				Value:    gdast.V(g.varintValueName()),
+				Value:    gdast.V(locals.rawByteLocal),
 				TypeName: renderedType,
 			}),
-			gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
-		}
+		)
+		return statements
 	}
 	switch protoType {
 	case "int32", "int64", "uint32", "uint64", "bool":
-		return g.mapVarintAssign(target, protoType == "bool", entryEndLocal)
+		return g.mapVarintAssign(target, protoType == "bool", locals)
 	case "sint32":
-		return g.mapZigzag32Assign(target, entryEndLocal)
+		return g.mapZigzag32Assign(target, locals)
 	case "sint64":
-		return g.mapZigzag64Assign(target, entryEndLocal)
+		return g.mapZigzag64Assign(target, locals)
 	case "float":
-		return mapFixedAssign(target, "decode_float", 4, entryEndLocal)
+		return mapFixedAssign(target, "decode_float", 4, locals.entryEndLocal)
 	case "double":
-		return mapFixedAssign(target, "decode_double", 8, entryEndLocal)
+		return mapFixedAssign(target, "decode_double", 8, locals.entryEndLocal)
 	case "fixed32":
-		return mapFixedAssign(target, "decode_u32", 4, entryEndLocal)
+		return mapFixedAssign(target, "decode_u32", 4, locals.entryEndLocal)
 	case "sfixed32":
-		return mapFixedAssign(target, "decode_s32", 4, entryEndLocal)
+		return mapFixedAssign(target, "decode_s32", 4, locals.entryEndLocal)
 	case "fixed64":
-		return mapFixedAssign(target, "decode_u64", 8, entryEndLocal)
+		return mapFixedAssign(target, "decode_u64", 8, locals.entryEndLocal)
 	case "sfixed64":
-		return mapFixedAssign(target, "decode_s64", 8, entryEndLocal)
+		return mapFixedAssign(target, "decode_s64", 8, locals.entryEndLocal)
 	case "string":
-		return g.mapStringAssign(target, entryEndLocal)
+		return g.mapStringAssign(target, locals.entryEndLocal)
 	case "bytes":
-		return g.mapBytesAssign(target, entryEndLocal)
+		return g.mapBytesAssign(target, locals.entryEndLocal)
 	default:
-		return g.mapMessageAssign(target, renderedType, childRangeMethod, entryEndLocal)
+		return g.mapMessageAssign(target, renderedType, childRangeMethod, locals.entryEndLocal)
 	}
 }
 
 // mapVarintAssign decodes a varint from the map-entry range into target.
-func (g *generator) mapVarintAssign(target string, asBool bool, entryEndLocal string) []gdast.Statement {
-	var valueExpression gdast.Expression = gdast.V(g.varintValueName())
+func (g *generator) mapVarintAssign(target string, asBool bool, locals fromBytesRangeLocals) []gdast.Statement {
+	var valueExpression gdast.Expression = gdast.V(locals.rawByteLocal)
 	if asBool {
 		valueExpression = gdast.Ne(valueExpression, gdast.Lit(0))
 	}
-	return []gdast.Statement{
-		g.decodeVarintGuard("data", "entry_offset", entryEndLocal, "VARINT_NOT_FOUND"),
-		gdast.Assign(target, valueExpression),
-		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
-	}
+	statements := g.decodeInlineVarintInto("data", "entry_offset", locals.entryEndLocal, locals.rawByteLocal, "VARINT_NOT_FOUND", false)
+	statements = append(statements, gdast.Assign(target, valueExpression))
+	return statements
 }
 
 // mapZigzag32Assign decodes a 32-bit zig-zag varint from the map-entry range
 // into target.
-func (g *generator) mapZigzag32Assign(target, entryEndLocal string) []gdast.Statement {
-	return []gdast.Statement{
-		g.decodeVarintGuard("data", "entry_offset", entryEndLocal, "VARINT_NOT_FOUND"),
-		gdast.Assign(target, zigzag32DecodeExpression(g.varintValueName())),
-		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
-	}
+func (g *generator) mapZigzag32Assign(target string, locals fromBytesRangeLocals) []gdast.Statement {
+	statements := g.decodeInlineVarintInto("data", "entry_offset", locals.entryEndLocal, locals.rawByteLocal, "VARINT_NOT_FOUND", false)
+	statements = append(statements,
+		gdast.Assign(target, zigzag32DecodeExpression(locals.rawByteLocal)),
+	)
+	return statements
 }
 
 // mapZigzag64Assign decodes a 64-bit zig-zag varint from the map-entry range
 // into target.
-func (g *generator) mapZigzag64Assign(target, entryEndLocal string) []gdast.Statement {
-	return []gdast.Statement{
-		g.decodeVarintGuard("data", "entry_offset", entryEndLocal, "VARINT_NOT_FOUND"),
+func (g *generator) mapZigzag64Assign(target string, locals fromBytesRangeLocals) []gdast.Statement {
+	statements := g.decodeInlineVarintInto("data", "entry_offset", locals.entryEndLocal, locals.rawByteLocal, "VARINT_NOT_FOUND", false)
+	statements = append(statements,
 		gdast.Assign(
 			target,
 			gdast.Call(
 				gdast.Attr(gdast.V(ProtoCoreUtilsClassName), "decode_zigzag64"),
-				gdast.V(g.varintValueName()),
+				gdast.V(locals.rawByteLocal),
 			),
 		),
-		gdast.Assign("entry_offset", gdast.V(g.varintSizeName()), "+="),
-	}
+	)
+	return statements
 }
 
 // mapFixedAssign decodes a fixed-width numeric directly from `data` within the

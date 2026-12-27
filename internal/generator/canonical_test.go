@@ -74,3 +74,14 @@ func TestProtoCoreUtilsAssetIsAlreadyCanonical(t *testing.T) {
 			"format it with gdkit and commit the result")
 	}
 }
+
+func TestRenderCanonicalMatchesCanonicalizeFixedPoint(t *testing.T) {
+	source := "class_name SamplePacket\n\nextends RefCounted\n\nvar _count: int = 0\n\n\nfunc set_count(value: int) -> void:\n\t_count = value\n\n\nfunc get_count() -> int:\n\treturn _count\n"
+	got, err := generator.Canonicalize("SamplePacket.pb.gd", source)
+	if err != nil {
+		t.Fatalf("canonicalize already-canonical source: %v", err)
+	}
+	if got != source {
+		t.Fatalf("already-canonical source changed:\n--- got ---\n%s\n--- want ---\n%s", got, source)
+	}
+}
